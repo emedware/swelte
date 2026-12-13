@@ -1,6 +1,6 @@
 {
   "name": "@swelte/create",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "templateMinimums": {
     "@swelte/core": "0.2.0",
     "@swelte/ssr-qjs": "0.2.0",
@@ -11,8 +11,15 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./dist/index.js",
-    "./scaffold": "./dist/scaffold.js"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./scaffold": {
+      "types": "./dist/scaffold.d.ts",
+      "default": "./dist/scaffold.js"
+    },
+    "./package.json": "./package.json"
   },
   "bin": {
     "create-@swelte": "bin/create.js"

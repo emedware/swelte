@@ -2,7 +2,7 @@
   <img src="https://swelte.emedware.dev/favicon.svg" width="96" height="96" alt="Swelte logo" />
 </p>
 
-# `@swelte/ai`
+# `@swelte/ai` — typed runs, adapters, tools and traces over Swelte transport
 
 [![npm version](https://img.shields.io/npm/v/@swelte/ai.svg)](https://www.npmjs.com/package/@swelte/ai)
 [![npm downloads](https://img.shields.io/npm/dm/@swelte/ai.svg)](https://www.npmjs.com/package/@swelte/ai)
@@ -10,13 +10,82 @@
 
 > 📚 [Documentation](https://swelte.emedware.dev/)
 
-A provider adapter translates a Swelte run into a model provider request and returns a shared stream of events. The TypeScript text implementation includes capability-based routing, an offline deterministic adapter and an OpenRouter adapter. Direct OpenAI and direct Anthropic text adapters are implemented and fixture-tested; this does not imply live-provider certification. The [provider roadmap](../../openspec/plans/ai.md) tracks each separately.
+A provider adapter translates a Swelte run into a model provider request and returns a shared stream of events. The TypeScript text implementation includes capability-based routing, an offline deterministic adapter and an OpenRouter adapter. Direct OpenAI and direct Anthropic text adapters are implemented and fixture-tested; this does not imply live-provider certification.
 
-A text-only app uses `@swelte/ai` alone. A voice or camera app composes it
-with the optional [`@swelte/media` package](../../openspec/plans/media.md) behind
-the `@swelte/ai/media` entry point.
+A text-only app uses `@swelte/ai` alone. A voice or camera app composes it with the optional [`@swelte/media` package](../../openspec/plans/media.md) behind the `@swelte/ai/media` entry point.
 
-This is a standard Swelte project: `npm run build` builds its local application
-from `src/routes` into `dist/`; `npm run package` builds the reusable `src/lib`
-API into `package/`. Published exports refer to `package/`, and demo routes
-are excluded from the npm archive.
+This is a standard Swelte project: `npm run build` builds its local application from `src/routes` into `dist/`; `npm run package` builds the reusable `src/lib` API into `package/`. Published exports refer to `package/`, and demo routes are excluded from the npm archive.
+
+## Entry points (`package.json` exports)
+
+| specifier | file | runs in |
+|---|---|---|
+| `@swelte/ai` | `package/index.js` | browser + node (browser-safe, no `node:*`) |
+| `@swelte/ai/tools` | `package/tools.js` | node only (vite plugin registration + `./build.js`) |
+| `@swelte/ai/media` | `package/media.js` | browser + node (placeholder — throws until Phase D) |
+| `@swelte/ai/openrouter` | `package/openrouter.js` | browser + node (fetch-injected) |
+| `@swelte/ai/openai` | `package/openai.js` | browser + node (fetch-injected) |
+| `@swelte/ai/anthropic` | `package/anthropic.js` | browser + node (fetch-injected) |
+| `@swelte/ai/package.json` | `package.json` | version introspection |
+
+Rule: `index.ts` (browser) must never import `node:*`. The tools plugin and the build-time generator values (`emitTool*`, `toolManifestFor`, `validateToolFn`, `selectTools`, `schemaHash`, `agentBridgeSrc`, …) live exclusively behind `@swelte/ai/tools` (node-only: vite plugin registration + `./build.js`). They are intentionally NOT re-exported from the index: `./tools.js` imports `./build.js` (node-only: `node:*` + the `@swelte/core/vite` plugin barrel), and the browser-safe index must never pull that chain into client bundles. The type-only `./build.js` exports in the index erase at compile time and are safe.
+
+## Usage
+
+### Text run (browser-safe)
+
+```ts
+import { DeterministicAdapter, routeAdapter } from '@swelte/ai'
+import { checkOpenRouterFit, openRouterFromEnv } from '@swelte/ai/openrouter'
+
+const adapter = routeAdapter([new DeterministicAdapter()], { input: ['text'], output: ['text'] })
+for await (const event of adapter.run('hello', { input: ['text'], output: ['text'] })) {
+	if (event.envelope.kind === 'text.delta') console.log(event.payload)
+	if (event.envelope.kind === 'terminal') break
+}
+```
+
+Provider adapters take an injected `fetch` (tests) or read the key from the app server env (`openRouterFromEnv`, `openAiFromEnv`, `anthropicFromEnv` — never the browser or a bundle). Each adapter gates on `checkXFit` (model allowlist + text-only) and throws before any network on mismatch. Capability routing (`selectAdapter` + `routeAdapter`) picks the first covering adapter, filtered by latency/budget and sorted by latency, stable by name.
+
+### Tools plugin (node-only, `vite.config.ts`)
+
+```ts
+import { toolsPlugin, agentPlugin } from '@swelte/ai/tools'
+import { swelte } from '@swelte/core/vite'
+
+export default defineConfig({
+	plugins: [swelte({ plugins: [toolsPlugin] })], // + agentPlugin for programmatic (agent-JS) calls
+})
+```
+
+Explicit `@[tool]` registration on backend V modules: `toolsPlugin` claims `tool`, validates backend placement + tool shape per file, and generates `.swelte/tools/` (`tool_manifest.json` + `tools.gen.mjs` bindings + native `tools.gen.v` dispatcher) unconditionally so removal prunes stale output. Per-run selection (`selectTools`) is enforced at both boundaries: the JS run object carries only the selected tools, and the V dispatcher fail-closes on unselected names. `@[tool('side-effect')]` arms additionally require a recorded approval bound to caller + tool + exact args + op id.
+
+## Layout
+
+```
+src/lib/   envelope + capabilities (base) · adapters + openrouter/openai/anthropic ·
+           sse framing · draft · trace · recorder · schema · boundary/media ·
+           tools (node-only re-export) · build (node-only generator) · version
+src/routes/  library dogfood (local demo, never published)
+v/agent.v    AI-owned QuickJS module (module agent_eval: budgets, failure taxonomy)
+c/           swelte_agent.{c,h} eval entry (fresh context, caps, binding dispatch, no I/O globals)
+```
+
+The vendored QuickJS engine lives in `@swelte/qjs` (`engine/qjs/`). This package owns its glue: the agent consumer (`@swelte/ai`) owns `swelte_agent.*` + `v/agent.v` and links its glue archive after the shared engine archive (dependency-ordered link, same as the SSR adapter in `engine/ssr-qjs/c/`). The agent bridge source (`module agent`, `agent_run_eval` over the AI glue + engine archives) is emitted by `agentBridgeSrc`; the V host owns approval (see spec §C). The module concept map
+(class + flow diagrams, layering rules) lives in the
+[AI sessions spec](../../openspec/specs/ai/reference.md).
+
+## Build / package
+
+```sh
+npm run build     # local app (src/routes) → dist/
+npm run package   # reusable src/lib → package/ (validates publication metadata)
+npm test          # tsc + node:test over dist-test/
+```
+
+## Design docs
+
+- [AI plan](../../openspec/plans/ai.md) — provider abstraction, phases A–D, acceptance scope
+- [Library packaging](../../openspec/specs/library-packaging/reference.md) — `swelte package`, `src/lib` vs `src/routes`
+- [Type projection](../../openspec/specs/type-projection/reference.md) — V → TS surface the tool projection builds on
+- [RPC](../../openspec/specs/rpc/reference.md) — `.v` imports, attributes, transport

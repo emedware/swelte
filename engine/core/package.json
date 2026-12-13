@@ -17,6 +17,7 @@
     "swelte": "bin/swelte.js"
   },
   "files": [
+    "README.md",
     "dist",
     "bin",
     "templates",

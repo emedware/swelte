@@ -1,15 +1,29 @@
 {
   "name": "@swelte/plus",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Swelte Plus — jobs scheduler + embedded SQLite/KV + rooms backend plugins (@[cron], durable scheduling, swelte migrate, @[ws]/room-SSE hub).",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./dist/index.js",
-    "./jobs": "./dist/jobs.js",
-    "./db": "./dist/db.js",
-    "./rooms": "./dist/rooms.js"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "svelte": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./jobs": {
+      "types": "./dist/jobs.d.ts",
+      "default": "./dist/jobs.js"
+    },
+    "./db": {
+      "types": "./dist/db.d.ts",
+      "default": "./dist/db.js"
+    },
+    "./rooms": {
+      "types": "./dist/rooms.d.ts",
+      "default": "./dist/rooms.js"
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "README.md",
@@ -26,7 +40,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@swelte/core": "^0.2.0"
+    "@swelte/core": "^0.2.2"
   },
   "peerDependencies": {
     "svelte": "^5.0.0",

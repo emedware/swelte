@@ -10,9 +10,9 @@
     "check:svelte": "svelte-check --compiler-warnings \"a11y:ignore\""
   },
   "dependencies": {
-    "@swelte/core": "^0.2.0",
-    "@swelte/plus": "^0.2.0",
-    "@swelte/ssr-qjs": "^0.2.0",
+    "@swelte/core": "^0.2.2",
+    "@swelte/plus": "^0.2.1",
+    "@swelte/ssr-qjs": "^0.2.1",
     "svelte": "^5.0.0"
   },
   "devDependencies": {

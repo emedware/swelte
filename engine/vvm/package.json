@@ -7,7 +7,11 @@
     "vvm": "bin/vvm.js",
     "v": "bin/v-shim.js"
   },
+  "exports": {
+    "./package.json": "./package.json"
+  },
   "files": [
+    "README.md",
     "bin",
     "LICENSE-MIT",
     "package.json"

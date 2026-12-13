@@ -59,14 +59,34 @@ esac
 	}
 }
 
-test('sync and patch preserve reviewed internal dependency floors', (t) => {
+test('sync and patch lift stale internal floors to declared versions, keep higher floors', (t) => {
 	const f = fixture(t)
+	// Reviewed higher floor: kept, never downgraded (core stays below it).
 	f.edit('engine/mcp/package.json', (m) => { m.dependencies['@swelte/core'] = '^0.2.4' })
-	for (const args of [[], ['patch', 'mcp']]) {
+	f.edit('engine/core/package.json', (m) => { m.version = '0.2.3' })
+	// Stale floor (below declared): lifted.
+	f.edit('engine/plus/package.json', (m) => { m.dependencies['@swelte/core'] = '^0.2.0' })
+	for (const args of [[], ['sync'], ['patch', 'mcp']]) {
 		const result = f.run(args)
 		assert.equal(result.status, 0, result.stderr)
 		assert.equal(f.read('engine/mcp/package.json').dependencies['@swelte/core'], '^0.2.4')
+		assert.equal(f.read('engine/plus/package.json').dependencies['@swelte/core'], '^0.2.3')
 	}
+	// Declared version above the reviewed floor: the floor was stale, lift it too.
+	f.edit('engine/core/package.json', (m) => { m.version = '0.2.5' })
+	const lifted = f.run(['sync'])
+	assert.equal(lifted.status, 0, lifted.stderr)
+	assert.equal(f.read('engine/mcp/package.json').dependencies['@swelte/core'], '^0.2.5')
+})
+
+test('write commands take exact args: stray tokens fail before touching the tree', (t) => {
+	const f = fixture(t)
+	const before = f.snapshot()
+	for (const args of [['sync', 'extra'], ['patch', 'mcp', '--dry'], ['patch'], ['line-cut'], ['plan', 'nope']]) {
+		const result = f.run(args)
+		assert.equal(result.status, 1, args.join(' '))
+	}
+	assert.deepEqual(f.snapshot(), before)
 })
 
 test('cut updates scaffold and engine floors, and refuses invalid state before writing', (t) => {

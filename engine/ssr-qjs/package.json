@@ -39,7 +39,7 @@
   },
   "dependencies": {
     "@rollup/plugin-commonjs": "^29.0.3",
-    "@swelte/core": "^0.2.0",
+    "@swelte/core": "^0.2.2",
     "@swelte/qjs": "^0.2.0",
     "typescript": "^5.0.0"
   },

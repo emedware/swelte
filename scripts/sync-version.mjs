@@ -5,8 +5,8 @@
 // share major.minor, each owns its patch counter.
 //
 // Usage:
-//   node scripts/sync-version.mjs                  sync ranges/pins to per-package versions
-//   node scripts/sync-version.mjs patch <pkg>      bump one package patch (e.g. patch core)
+//   node scripts/sync-version.mjs sync           align internal @swelte/* floors to declared versions
+//   node scripts/sync-version.mjs patch <pkg>      bump one package patch (e.g. patch core) + sync floors to it
 //   node scripts/sync-version.mjs line-cut <0.x>   coordinated minor cut: active participants -> <0.x>.0
 //   node scripts/sync-version.mjs plan [--json]    dry-run: which tarballs git status selects
 //   node scripts/sync-version.mjs check [--json] [--mode single|line-cut] [--packages "core ..."]
@@ -43,20 +43,36 @@ function commit(changes) {
 	}
 }
 
-// Ordinary sync leaves reviewed internal floors alone. A new line starts at patch zero.
+// Ordinary sync aligns reviewed internal floors to the declared versions:
+// every `@swelte/*` range in the repo is rewritten to `^<that package's
+// version>` — but only upward within the same release line. A reviewed
+// higher floor is kept (never downgraded); a range on another line is left
+// for validateRelease() to refuse. A new line starts at patch zero.
 function syncAll(changes, targetLine) {
+	const versions = {}
+	for (const pkg of ACTIVE) versions['@swelte/' + pkg] = readJson(`engine/${pkg}/package.json`, changes).version
 	const core = readJson('engine/core/package.json', changes)
 	const pins = Object.assign({}, core.devDependencies, core.peerDependencies, core.dependencies)
 	for (const dir of [...ALL_DIRS, ...EXAMPLES]) {
 		const path = dir + '/package.json'
 		const manifest = readJson(path, changes)
-		if (targetLine) {
-			for (const section of sections) {
-				for (const dep of ACTIVE) {
-					const name = '@swelte/' + dep
-					if (manifest[section]?.[name]) manifest[section][name] = '^' + targetLine + '.0'
+		for (const section of sections) {
+			for (const dep of ACTIVE) {
+				const name = '@swelte/' + dep
+				const current = manifest[section]?.[name]
+				if (!current) continue
+				if (targetLine) {
+					manifest[section][name] = '^' + targetLine + '.0'
+					continue
 				}
+				// Floor sync: track the declared version upward, same line only.
+				if (!current.startsWith('^')) continue
+				const declared = versions[name]
+				if (lineOf(current.slice(1)) !== lineOf(declared)) continue
+				if ((cmpVer(current.slice(1), declared) ?? 0) < 0) manifest[section][name] = '^' + declared
 			}
+		}
+		if (targetLine) {
 			if (ACTIVE.some((pkg) => dir === 'engine/' + pkg)) manifest.version = targetLine + '.0'
 			if (dir === 'engine/create') {
 				for (const dep of templatePackages) manifest.templateMinimums['@swelte/' + dep] = targetLine + '.0'
@@ -281,19 +297,30 @@ function validateRelease(line, changes) {
 	return problems
 }
 
-if (!cmd || cmd === 'patch' || cmd === 'line-cut') {
+const extra = rest.slice(1)
+if (['sync', 'patch', 'line-cut'].includes(cmd) && (extra.length || (cmd === 'sync' && arg))) {
+	console.error(`sync-version: ${cmd} takes ${cmd === 'sync' ? 'no' : 'exactly one'} argument (got: ${rest.join(' ') || '(none)'})`)
+	process.exit(1)
+}
+if (!cmd || cmd === 'sync' || cmd === 'patch' || cmd === 'line-cut') {
 	const changes = new Map()
 	const root = readJson(ROOT)
 	let line = lineOf(root.version)
 	let targetLine
 	if (cmd === 'patch') {
-		if (!ACTIVE.includes(arg)) throw new Error('Unknown package: ' + arg)
+		if (!ACTIVE.includes(arg)) {
+			console.error(`sync-version: patch wants exactly one package (want: ${ACTIVE.join(' | ')})`)
+			process.exit(1)
+		}
 		const path = `engine/${arg}/package.json`
 		const manifest = readJson(path)
 		manifest.version = bump(manifest.version)
 		changes.set(path, manifest)
 	} else if (cmd === 'line-cut') {
-		if (!/^\d+\.\d+$/.test(arg) || cmpVer(arg + '.0', line + '.0') < 0) throw new Error('Invalid target line: ' + arg)
+		if (!/^\d+\.\d+$/.test(arg || '') || cmpVer(arg + '.0', line + '.0') < 0) {
+			console.error(`sync-version: line-cut wants one target line (e.g. line-cut 0.3)`)
+			process.exit(1)
+		}
 		if (line !== arg) {
 			line = targetLine = arg
 			root.version = line + '.0'
@@ -304,16 +331,36 @@ if (!cmd || cmd === 'patch' || cmd === 'line-cut') {
 	const errors = validateRelease(line, changes)
 	if (errors.length) throw new Error(errors.join('\n'))
 	commit(changes)
+	if (cmd === 'patch') {
+		// Report the reference sync the bump pulled in: versions would have
+		// been wrong before publish without a second command.
+		const bumped = readJson(`engine/${arg}/package.json`, changes).version
+		const refs = []
+		for (const [path, manifest] of changes) {
+			if (path === `engine/${arg}/package.json`) continue
+			for (const section of sections) {
+				for (const [name, range] of Object.entries(manifest[section] ?? {})) {
+					if (name === '@swelte/' + arg) refs.push(`${path} ${section}: ${range}`)
+				}
+			}
+		}
+		console.log(`sync-version: ${arg} -> ${bumped} (${refs.length} reference(s) synced)`)
+		for (const r of refs) console.log(`  ${r}`)
+	}
 } else if (cmd === 'plan') {
+	if (arg && arg !== '--json') {
+		console.error(`sync-version: plan takes only --json (got: ${rest.join(' ')})`)
+		process.exit(1)
+	}
 	plan({ json: arg === '--json' })
 } else if (cmd === 'check') {
 	checkCommand(rest)
 } else if (['minor', 'major'].includes(cmd) || /^\d+\.\d+\.\d+/.test(cmd)) {
 	console.error(
-		`sync-version: lockstep bumps removed (see openspec/specs/versioning/spec.md). Use 'patch <pkg>' or 'line-cut <major.minor>'.`,
+		`sync-version: lockstep bumps removed (see openspec/specs/versioning/spec.md). Use 'sync', 'patch <pkg>' or 'line-cut <major.minor>'.`,
 	)
 	process.exit(1)
 } else {
-	console.error(`sync-version: unknown command ${cmd} (want: patch <pkg> | line-cut <0.x> | plan | check | <no arg> sync)`)
+	console.error(`sync-version: unknown command ${cmd} (want: sync | patch <pkg> | line-cut <0.x> | plan | check | <no arg> sync)`)
 	process.exit(1)
 }

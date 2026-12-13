@@ -19,9 +19,9 @@
   },
   "dependencies": {
     "svelte": "^5.0.0",
-    "@swelte/core": "^0.2.0",
-    "@swelte/plus": "^0.2.0",
-    "@swelte/ssr-qjs": "^0.2.0"
+    "@swelte/core": "^0.2.2",
+    "@swelte/plus": "^0.2.1",
+    "@swelte/ssr-qjs": "^0.2.1"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.0",

@@ -20,6 +20,25 @@ Interactive (TTY) wizard: directory → sample confirm → SSR confirm (default
 SPA-only). Non-interactive (piped stdin, `CI=1`, `--yes`/`--no-interactive`)
 uses flag defaults (empty, SPA).
 
+## Entry points (`package.json` exports)
+
+| specifier | file | runs in |
+|---|---|---|
+| `npm create @swelte` | `bin/create.js` | shell (scaffolder CLI) |
+| `@swelte/create` | `dist/index.js` | node (programmatic entry) |
+| `@swelte/create/scaffold` | `dist/scaffold.js` | node (scaffolding library) |
+| `@swelte/create/package.json` | `package.json` | version introspection |
+
+## Layout
+
+```
+src/         index.ts (CLI entry) · scaffold.ts (scaffolding library) · prompts.ts
+bin/         create.js (npm-create entry point)
+templates/   base/ (empty + sample starters, SPA or SSR) · lib/ (reusable-V sample content)
+```
+
+## Templates
+
 Every starter is the same Swelte project shape, with `swelte build` for the
 application (`dist/`) and `swelte package` for reusable `src/lib` code
 (`package/`). Routes stay local to the application or demo. Starters include

@@ -1,4 +1,7 @@
-# `@swelte/ai` — `src/lib` concept map
+# AI sessions — `src/lib` architecture
+
+> Detailed reference for the [capability contract](spec.md). Implementation
+> notes and measurements describe their stated scope, not additional guarantees.
 
 Browser-safe library surface (no `node:*` imports — see `version.ts`). The package
 boundary is `src/lib/index.ts`; `src/routes/` is dogfood and never published.

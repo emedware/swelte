@@ -24,6 +24,7 @@ requirements or promises of unimplemented features.
 - [CLI](specs/command-line/spec.md) · [reference](specs/command-line/reference.md)
 - [Deployment setup](specs/deployment/spec.md) · [reference](specs/deployment/reference.md)
 - [Agent tooling](specs/agent-tooling/spec.md) · [reference](specs/agent-tooling/reference.md)
+- [AI sessions](specs/ai/spec.md) · [reference](specs/ai/reference.md) · [provider roadmap](plans/ai.md)
 - [Example application](specs/example-app/spec.md) · [reference](specs/example-app/reference.md)
 - [SvelteKit compatibility](specs/sveltekit-compatibility/spec.md) · [migration guide](specs/sveltekit-compatibility/reference.md)
 - [Architecture boundaries](specs/architecture/spec.md) · [positioning](specs/architecture/reference.md)

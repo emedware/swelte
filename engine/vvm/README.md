@@ -12,6 +12,13 @@
 
 V Version Manager — installs and manages V toolchains inside `node_modules` (nvm for V).
 
+## Entry points
+
+| specifier | file | runs in |
+|---|---|---|
+| `vvm` / `v` (bins) | `bin/vvm.js` / `bin/v-shim.js` | shell (toolchain install/use + `v` shim) |
+| `@swelte/vvm/package.json` | `package.json` | version introspection |
+
 ## Why
 
 Swelte pins a V version per project (`0.5.2` today) without touching the

@@ -24,6 +24,13 @@ compiles its own glue (`libqjs_render.a`, `libqjs_agent.a`) and links
 consumer-after-engine. Bridges stay adapter-owned (`bridgeSrc` in
 `@swelte/ssr-qjs`, `agentBridgeSrc` in `@swelte/ai`).
 
+## Entry points (`package.json` exports)
+
+| specifier | file | runs in |
+|---|---|---|
+| `@swelte/qjs` | `dist/index.js` | node (archive builder, build-time only) |
+| `@swelte/qjs/package.json` | `package.json` | version introspection |
+
 ## Layout
 
 ```
