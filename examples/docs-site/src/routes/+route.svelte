@@ -95,6 +95,7 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 			{ href: '/guide/ssr', label: 'SSR' },
 			{ href: '/guide/cli', label: 'CLI' },
 			{ href: '/guide/mcp', label: 'Agents' },
+			{ href: '/guide/ai', label: 'AI sessions' },
 		],
 	},
 	{

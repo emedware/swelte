@@ -4,9 +4,12 @@
 
 # Swelte
 
-[![npm version](https://img.shields.io/npm/v/@swelte/core.svg)](https://www.npmjs.com/package/@swelte/core)
-[![npm downloads](https://img.shields.io/npm/dm/@swelte/core.svg)](https://www.npmjs.com/package/@swelte/core)
-[![Support on Ko-fi](https://img.shields.io/badge/Support-Ko--fi-ff5e5b?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/emedware)
+[![npm downloads](https://shieldcn.dev/chart/npm/@swelte/core.svg?theme=emerald&width=256&days=90)](https://www.npmjs.com/package/@swelte/core)
+[![npm downloads](https://shieldcn.dev/chart/npm/@swelte/ssr-qjs.svg?theme=emerald&width=256&days=90)](https://www.npmjs.com/package/@swelte/ssr-qjs)
+[![npm downloads](https://shieldcn.dev/chart/npm/@swelte/plus.svg?theme=emerald&width=256&days=90)](https://www.npmjs.com/package/@swelte/plus)
+[![npm downloads](https://shieldcn.dev/chart/npm/@swelte/vvm.svg?theme=emerald&width=256&days=90)](https://www.npmjs.com/package/@swelte/vvm)
+[![npm downloads](https://shieldcn.dev/chart/npm/@swelte/ai.svg?theme=emerald&width=256&days=90)](https://www.npmjs.com/package/@swelte/ai)
+[![npm downloads](https://shieldcn.dev/chart/npm/@swelte/mcp.svg?theme=emerald&width=256&days=90)](https://www.npmjs.com/package/@swelte/mcp)
 
 V + Svelte full-stack framework. V is the compute engine (native server binary, WASM client modules). Svelte 5 is the UI. One RPC protocol bridges them.
 

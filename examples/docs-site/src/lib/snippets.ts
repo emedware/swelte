@@ -335,4 +335,56 @@ pub fn ws_rooms(req SwelteRequest, sub fn (string) chan string, recv chan string
 		lang: 'bash',
 		code: 'src/routes/+error.svelte             # root fallback\nsrc/routes/+route.svelte             # retained by admin boundary\nsrc/routes/admin/+error.svelte       # nearest admin boundary\nsrc/routes/admin/+route.svelte       # replaced by admin boundary\nsrc/routes/admin/users/+page.svelte  # failing page',
 	},
+	'ai-run': {
+		lang: 'ts',
+		code: `import { DeterministicAdapter, routeAdapter } from '@swelte/ai'
+
+const adapter = routeAdapter({ input: ['text'], output: ['text'] }, [
+	new DeterministicAdapter(),
+])
+if (!adapter) throw new Error('no adapter covers this run')
+for await (const event of adapter.run('hello', { input: ['text'], output: ['text'] })) {
+	if (event.envelope.kind === 'text.delta') console.log(event.payload)
+	if (event.envelope.kind === 'terminal') break
+}`,
+	},
+	'ai-adapters': {
+		lang: 'ts',
+		code: `import { DeterministicAdapter, routeAdapter } from '@swelte/ai'
+import { checkOpenRouterFit, openRouterFromEnv } from '@swelte/ai/openrouter'
+
+const live = openRouterFromEnv(process.env, { model: 'x-ai/grok-4' })
+const unfit = checkOpenRouterFit({ input: ['text'], output: ['text'] }, live)
+if (unfit) throw new Error(unfit) // fail-closed before any network
+
+const adapter = routeAdapter({ input: ['text'], output: ['text'] }, [
+	new DeterministicAdapter(),
+	live,
+]) // first covering adapter wins; latency/budget filters apply`,
+	},
+	'ai-tools-plugin': {
+		lang: 'ts',
+		code: `import { toolsPlugin } from '@swelte/ai/tools'
+import { swelte } from '@swelte/core/vite'
+
+// toolsPlugin is node-only: vite plugin registration + ./build.js.
+// Never import it from browser code — the browser-safe index must
+// never pull node:* into client bundles.
+export default defineConfig({
+	plugins: [swelte({ plugins: [toolsPlugin] })],
+})`,
+	},
+	'ai-approval': {
+		lang: 'v',
+		code: `module backend
+
+// Read-only: runs as-is, no approval flow.
+@[tool]
+pub fn top_pages(args PageArgs) ![]PageRow { ... }
+
+// Side-effect: dispatch fails closed until the backend records
+// an approval bound to caller + tool + exact args + op id.
+@[tool('side-effect')]
+pub fn publish(args PageArgs) ![]PageRow { ... }`,
+	},
 }

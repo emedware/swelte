@@ -114,6 +114,13 @@ export const searchIndex: SearchEntry[] = [
 			'agents mcp skills install model context protocol tools agent ide diagnostics wasm maps overview ssr svelte5 sveltekit delta routes',
 	},
 	{
+		href: '/guide/ai',
+		label: 'AI sessions',
+		group: 'Guide',
+		keywords:
+			'ai sessions adapter openrouter openai anthropic deterministic capabilities routeAdapter selectAdapter checkXFit text.delta terminal sse draft trace recorder approval side-effect tool swelte_agent',
+	},
+	{
 		href: '/plus/jobs',
 		label: 'Jobs',
 		group: 'Plus',
