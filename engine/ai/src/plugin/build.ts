@@ -643,15 +643,15 @@ function toolsForFile(
 	}
 }
 
-/** Absolute dir of the AI-owned evaluation V module (`engine/ai/v/agent.v`,
+/** Absolute dir of the AI-owned evaluation V module (`engine/ai/v/agent_eval/agent.v`,
  *  `module agent_eval` — budgets, failure taxonomy, `agent_eval`). Staged
  *  into `.swelte/agent_eval/`. Single resolution: the installed `@swelte/ai`
- *  package root + `/v` (assert `agent.v` exists, else throw naming the
+ *  package root + `/v/agent_eval` (assert `agent.v` exists, else throw naming the
  *  install). Consumer-owned: the old shared `@swelte/qjs/*.v` staging is
  *  gone — no bridge imports `module qjs`. */
 export function agentQjsModuleDir(fromUrl: string = import.meta.url): string {
 	const pkgFile = createRequire(fromUrl).resolve('@swelte/ai/package.json')
-	const dir = join(dirname(pkgFile), 'v')
+	const dir = join(dirname(pkgFile), 'v', 'agent_eval')
 	if (!existsSync(join(dir, 'agent.v'))) {
 		throw new Error(
 			`[swelte:ai] AI-owned QuickJS module not found at ${dir} — install @swelte/ai for PTC agent eval`
@@ -660,9 +660,21 @@ export function agentQjsModuleDir(fromUrl: string = import.meta.url): string {
 	return dir
 }
 
+/** Resolve the installed agent glue independently of the V module layout. */
+export function agentCModuleDir(fromUrl: string = import.meta.url): string {
+	const pkgFile = createRequire(fromUrl).resolve('@swelte/ai/package.json')
+	const dir = join(dirname(pkgFile), 'c')
+	if (!existsSync(join(dir, 'swelte_agent.c'))) {
+		throw new Error(`[swelte:ai] AI-owned agent C sources not found at ${dir}`)
+	}
+	return dir
+}
+
 /** Agent bridge source (`agent/agent_bridge.v`): `module agent` importing
  *  the AI-owned `module agent_eval`, exposing `agent_run_eval` (program +
  *  selected bindings + budgets → `AgentResult`) behind the run allowlist.
+ *  The module is named `agent_bridge` (not `agent`) so the bridge file and
+ *  the staged agent_eval module never share a leaf V module name.
  *  Links two archives in dependency order: the AI glue archive first
  *  (`libqjs_agent.a`), the shared engine (`libqjs.a`) after it. The V host
  *  owns approval: side-effect tools stay unexecuted until the application records a valid decision (see the spec §C). The bridge
@@ -784,10 +796,12 @@ const AGENT_PLUGIN_NAME = 'agent'
 
 /** PTC agent plugin (separate from `toolsPlugin`, opt-in per app).
  *  Augment-only: no attrs claimed. `includes()` stages the AI-owned
- *  `module agent_eval` (`@swelte/ai/v/agent.v`) into
+ *  `module agent_eval` (`@swelte/ai/v/agent_eval/agent.v`) into
  *  `.swelte/agent_eval/`.
- *  `generate()` emits `agent_bridge.v` (`module agent`: `agent_run_eval`
- *  over the AI glue + engine archives) and builds both archives
+ *  `generate()` emits `agent_bridge.v` (`module agent`, importing
+ *  the staged `module agent_eval` — the bridge module is renamed so the
+ *  two contributors never share a leaf name) exposing `agent_run_eval`
+ *  over the AI glue + engine archives. Builds both archives
  *  via `@swelte/qjs` (engine `libqjs.a` + AI glue `libqjs_agent.a`,
  *  each mtime-guarded). Without `@swelte/qjs` installed the
  *  archive step fails actionably naming the install; named tool calls
@@ -824,7 +838,7 @@ export function createAgentPlugin(opts?: { timeoutMs?: number; memoryMB?: number
 			const script = [
 				`const q = await import('@swelte/qjs');`,
 				`const out = q.buildQjsLib({ root: ${JSON.stringify(root)}, outDir: '.swelte' });`,
-				`const agent = q.buildQjsLib({ root: ${JSON.stringify(root)}, sourceDir: ${JSON.stringify(join(agentQjsModuleDir(), '..', 'c'))}, archiveName: 'qjs_agent' });`,
+				`const agent = q.buildQjsLib({ root: ${JSON.stringify(root)}, sourceDir: ${JSON.stringify(agentCModuleDir())}, archiveName: 'qjs_agent' });`,
 				`console.log(JSON.stringify({ lib: out.lib, cDir: out.cDir, agentLib: agent.lib, agentDir: agent.cDir }));`,
 			].join('\n')
 			let lib: string

@@ -31,6 +31,7 @@ export interface OpenAiRunOptions {
 	maxTokens?: number
 	temperature?: number
 	signal?: AbortSignal
+	tools?: { name: string; schema: Record<string, unknown> }[]
 }
 
 /** Responses-SSE event: text delta, function call, completion, or stored-usage report. */
@@ -41,6 +42,8 @@ export interface OpenAiStreamEvent {
 	arguments?: string
 	call_id?: string
 	response?: { usage?: { input_tokens?: number; output_tokens?: number } }
+	item?: NonNullable<OpenAiStreamEvent['output']>[number]
+	output_index?: number
 	output?: {
 		type?: string
 		call_id?: string
@@ -112,18 +115,8 @@ async function* sseLines(res: Response, signal?: AbortSignal): AsyncGenerator<st
 }
 
 /** Map a provider-safe alias to the internal dotted tool name. */
-export function mapOpenAiAlias(alias: string): string {
-	const table: Record<string, string> = {
-		shell_query: 'backend.shell_tools.tool_shell_query',
-		shell_read_output: 'backend.shell_tools.tool_shell_read_output',
-		shell_top_commands: 'backend.shell_tools.tool_top_commands',
-		shell_exec: 'backend.shell_tools.tool_shell_exec',
-		shell_send_input: 'backend.shell_tools.tool_shell_send_input',
-		shell_browse: 'backend.shell_tools.tool_shell_browse',
-	}
-	if (table[alias]) return table[alias]
-	if (alias.startsWith('tool_shell_') || alias.startsWith('backend.')) return alias
-	return alias
+export function mapOpenAiAlias(alias: string, table?: Record<string, string>): string {
+	return table && Object.hasOwn(table, alias) ? table[alias] : alias
 }
 
 /** Sanitize an upstream failure: no credentials or raw bodies. */
@@ -141,10 +134,6 @@ export function sanitizeOpenAiError(raw: string): string {
 	}
 	if (out.length > 512) out = `${out.slice(0, 509)}...`
 	return out
-}
-
-function sanitizeUpstreamError(raw: string): string {
-	return sanitizeOpenAiError(raw)
 }
 
 export class OpenAiAdapter implements AiAdapter {
@@ -181,6 +170,7 @@ export class OpenAiAdapter implements AiAdapter {
 			`${this.config.baseUrl ?? OPENAI_BASE_URL}/responses`,
 			{
 				method: 'POST',
+				redirect: 'error',
 				headers: {
 					'content-type': 'application/json',
 					authorization: `Bearer ${this.config.apiKey}`,
@@ -188,6 +178,15 @@ export class OpenAiAdapter implements AiAdapter {
 				body: JSON.stringify({
 					model: this.config.model,
 					stream: true,
+					...(opts.tools?.length
+						? {
+								tools: opts.tools.map(({ name, schema }) => ({
+									type: 'function',
+									name,
+									parameters: schema,
+								})),
+							}
+						: {}),
 					input: [
 						...(opts.system ? [{ role: 'system', content: opts.system }] : []),
 						{ role: 'user', content: input },
@@ -199,16 +198,14 @@ export class OpenAiAdapter implements AiAdapter {
 			}
 		)
 		if (!res.ok) {
-			const body = await res.text().catch(() => '')
-			throw new Error(
-				sanitizeUpstreamError(`openai: HTTP ${res.status}${body ? ` ${body.slice(0, 200)}` : ''}`)
-			)
+			throw new Error(`openai: HTTP ${res.status}`)
 		}
 		let usage: ProviderUsage | undefined
-		let terminal: RunTerminalReason = 'completed'
+		let terminal: RunTerminalReason = 'failed'
 		try {
 			// Fragmented function calls: partial `arguments` shards keyed by
 			// call id accumulate until the `function_call` item closes.
+			const indices = new Map<number, string>()
 			const toolArgs = new Map<string, { name: string; args: string }>()
 			for await (const line of sseLines(res, opts.signal)) {
 				if (!line.startsWith('data:')) continue
@@ -222,7 +219,7 @@ export class OpenAiAdapter implements AiAdapter {
 				}
 				const u = toUsage(ev)
 				if (u) usage = { ...usage, ...u }
-				if (ev.delta) {
+				if (ev.delta && ev.type === 'response.output_text.delta') {
 					seq += 1
 					trace({ runId, outputId, seq, kind: 'text.delta', usage })
 					yield {
@@ -230,13 +227,19 @@ export class OpenAiAdapter implements AiAdapter {
 						payload: { text: ev.delta },
 					}
 				}
-				const outputs = ev.output ?? []
+				if (ev.type === 'response.function_call_arguments.delta' && ev.delta) {
+					const id = ev.call_id ?? indices.get(ev.output_index ?? 0)
+					const current = id && toolArgs.get(id)
+					if (current) current.args += ev.delta
+				}
+				const outputs = ev.item ? [ev.item] : (ev.output ?? [])
 				for (const item of outputs) {
 					if (item.type !== 'function_call' || !item.name) continue
 					const key = item.call_id ?? item.name
+					indices.set(ev.output_index ?? 0, key)
 					const cur = toolArgs.get(key) ?? { name: item.name, args: '' }
 					cur.name = item.name
-					if (typeof item.arguments === 'string') cur.args += item.arguments
+					if (typeof item.arguments === 'string') cur.args = item.arguments
 					toolArgs.set(key, cur)
 					if (ev.type === 'response.output_item.done' || ev.type === 'response.completed') {
 						toolArgs.delete(key)
@@ -273,7 +276,16 @@ export class OpenAiAdapter implements AiAdapter {
 						payload: { tool: { name: tool }, args, callId: key },
 					}
 				}
-				if (ev.type === 'response.failed' || ev.type === 'response.incomplete') terminal = 'failed'
+				if (ev.type === 'response.completed') {
+					terminal = 'completed'
+					break
+				}
+				if (
+					ev.type === 'error' ||
+					ev.type === 'response.failed' ||
+					ev.type === 'response.incomplete'
+				)
+					break
 			}
 		} catch (e) {
 			if (opts.signal?.aborted || (e as Error).message.includes('cancelled')) terminal = 'cancelled'

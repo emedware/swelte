@@ -41,6 +41,9 @@
       "types": "./package/components/index.d.ts",
       "svelte": "./package/components/index.js",
       "default": "./package/components/index.js"
+    },
+    "./v/ai_session.v": {
+      "default": "./v/ai_session/ai_session.v"
     }
   },
   "files": [
@@ -51,6 +54,17 @@
     "c",
     "v"
   ],
+  "swelte": {
+    "v": {
+      "exports": {
+        "./ai_session.v": {
+          "source": "./v/ai_session",
+          "entry": "./v/ai_session/ai_session.v",
+          "target": "server"
+        }
+      }
+    }
+  },
   "scripts": {
     "dev": "swelte dev",
     "build": "swelte build",
@@ -59,6 +73,7 @@
     "check": "swelte check",
     "check:svelte": "svelte-check --compiler-warnings \"a11y:ignore\"",
     "package": "swelte package && node scripts/compile-plugin.mjs",
+    "test:native": "npm run package && node tests/tarball.test.mjs",
     "test:components": "npm run package && node tests/components-browser.test.mjs",
     "pretest": "npm run package && tsc -p tsconfig.test.json",
     "test": "node --test --test-reporter=spec \"dist-test/**/*.test.js\"",

@@ -58,10 +58,10 @@ describe('session fixtures: fragmented tool args + aliases + usage', () => {
 			}
 		}
 		assert.equal(terminals, 1)
-		assert.equal(toolPayload?.tool?.name, 'backend.shell_tools.tool_shell_query')
+		assert.equal(toolPayload?.tool?.name, 'shell_query')
 		assert.equal((JSON.parse(String(toolPayload?.args ?? '{}')) as { cmd: string }).cmd, 'pwd')
 		assert.deepEqual(usage, { inputTokens: 3, outputTokens: 2 })
-		assert.equal(mapToolAlias('shell_query'), 'backend.shell_tools.tool_shell_query')
+		assert.equal(mapToolAlias('shell_query', { shell_query: 'backend.shell_tools.tool_shell_query' }), 'backend.shell_tools.tool_shell_query')
 	})
 
 	it('openai: fragmented function_call shards reassemble', async () => {
@@ -80,8 +80,8 @@ describe('session fixtures: fragmented tool args + aliases + usage', () => {
 		}
 		assert.equal(terminals, 1)
 		assert.equal(tools.length, 1)
-		assert.equal((tools[0] as { tool: { name: string } }).tool.name, 'backend.shell_tools.tool_shell_query')
-		assert.equal(mapOpenAiAlias('shell_query'), 'backend.shell_tools.tool_shell_query')
+		assert.equal((tools[0] as { tool: { name: string } }).tool.name, 'shell_query')
+		assert.equal(mapOpenAiAlias('shell_query', { shell_query: 'backend.shell_tools.tool_shell_query' }), 'backend.shell_tools.tool_shell_query')
 	})
 
 	it('anthropic: partial_json shards reassemble per block', async () => {
@@ -100,8 +100,8 @@ describe('session fixtures: fragmented tool args + aliases + usage', () => {
 		}
 		assert.equal(terminals, 1)
 		assert.equal(tools.length, 1)
-		assert.equal((tools[0] as { tool: { name: string } }).tool.name, 'backend.shell_tools.tool_shell_query')
-		assert.equal(mapAnthropicAlias('shell_query'), 'backend.shell_tools.tool_shell_query')
+		assert.equal((tools[0] as { tool: { name: string } }).tool.name, 'shell_query')
+		assert.equal(mapAnthropicAlias('shell_query', { shell_query: 'backend.shell_tools.tool_shell_query' }), 'backend.shell_tools.tool_shell_query')
 	})
 })
 describe('session submit: one unchanged client for all adapters', () => {
@@ -135,7 +135,7 @@ describe('session submit: one unchanged client for all adapters', () => {
 			'data: {"choices":[{"delta":{"tool_calls":[{"id":"c1","function":{"name":"shell_exec","arguments":"{}"}}]}}]}\n\n',
 			'data: {"choices":[{"finish_reason":"tool_calls"}]}\n\n',
 		]
-		const cfg = cfgFor(fakeFetch(stream) as unknown as typeof fetch)
+		const cfg = { ...cfgFor(fakeFetch(stream)), aliasTable: { shell_query: 'backend.shell_tools.tool_shell_query' }, toolSchemas: { 'backend.shell_tools.tool_shell_query': { type: 'object' } } }
 		const events: import('../src/lib/sse.js').WireEvent[] = []
 		for await (const e of submitSession(
 			{ runId: 'r', adapter: 'openrouter', model: 'or-m', prompt: 'hi', allowedTools: ['backend.shell_tools.tool_shell_query'] },
@@ -184,7 +184,12 @@ describe('session models + credits + lifecycle', () => {
 		life2.park({ caller: 'ai', opId: 'op-2', tool: 't', argsJson: '{}', runId: 'r2', adapter: 'openrouter', model: 'm' })
 		const first = life2.decide('op-2', 'approved', 'ai', 't', '{}')
 		assert.deepEqual(life2.decide('op-2', 'denied', 'ai', 't', '{}'), first)
-		assert.equal(first.continuation, 'op-2-result')
+		assert.equal(first.continuation, undefined)
+		assert.throws(() => life2.resume('op-2-result'))
+		const result = life2.complete({ caller: 'ai', opId: 'op-2', tool: 't', argsJson: '{}', runId: 'r2', adapter: 'openrouter', model: 'm' }, 'saved')
+		assert.throws(() => life2.decide('op-2', 'approved', 'other', 't', '{}'))
+		assert.equal(life2.resume(result.continuation!).runId, 'r2')
+		assert.throws(() => life2.resume(result.continuation!))
 	})
 	it('mismatched and expired approvals fail closed', () => {
 		const life = new AiHostLifecycle()
@@ -227,4 +232,38 @@ describe('session models + credits + lifecycle', () => {
 		assert.deepEqual(tracker.endedOutputs().sort(), ['out-a', 'out-b'])
 		assert.ok(seen.includes('out-a:text.delta'))
 	})
+})
+
+it('rejects disallowed routes before network I/O', async () => {
+	let requests = 0
+	const cfg = cfgFor(async () => { requests++; return new Response('') })
+	for (const limits of [{ maxLatencyMs: -1 }, { maxCostPer1k: 0 }]) {
+		const events = []
+		for await (const event of submitSession(
+			{ adapter: 'openai', model: 'oa-m', runId: 'limit', prompt: 'test' }, cfg, {}, limits
+		)) events.push(event)
+		assert.equal(events.length, 1)
+		assert.equal((events[0].payload as { reason: string }).reason, 'failed')
+	}
+	assert.equal(requests, 0)
+})
+
+it('requires a bound result and rejects expired or cancelled continuations', () => {
+	const op = { runId: 'r', caller: 'a', tool: 'notes.save', opId: 'operation',
+		argsJson: '{}', model: 'fixture', adapter: 'openai' as const }
+	const life = new AiHostLifecycle()
+	life.park(op)
+	assert.throws(() => life.resume('operation-result'))
+	assert.throws(() => life.complete(op, 'early'))
+	life.decide(op.opId, 'approved', 'a', op.tool, '{}')
+	assert.throws(() => life.complete({ ...op, caller: 'x' }, 'wrong'))
+	const result = life.complete(op, 'saved')
+	life.stop('r')
+	assert.throws(() => life.resume(result.continuation!))
+	assert.throws(() => life.decide(op.opId, 'approved', 'a', op.tool, '{}', 'wrong-run'))
+	assert.equal(life.decide(op.opId, 'approved', 'a', op.tool, '{}').output, 'saved')
+	const expired = new AiHostLifecycle()
+	expired.park({ ...op, expiresAt: Date.now() - 1 })
+	assert.equal(expired.decide(op.opId, 'approved', 'a', op.tool, '{}').status, 'expired')
+	assert.throws(() => expired.complete(op, 'late'))
 })

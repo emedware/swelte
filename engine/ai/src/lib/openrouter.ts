@@ -33,6 +33,7 @@ export interface OpenRouterRunOptions {
 	maxTokens?: number
 	temperature?: number
 	signal?: AbortSignal
+	tools?: { name: string; schema: Record<string, unknown> }[]
 }
 
 export interface OpenRouterToolCallDelta {
@@ -44,9 +45,19 @@ export interface ChatChunk {
 	choices?: {
 		delta?: {
 			content?: string
-			tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[]
+			tool_calls?: {
+				index?: number
+				id?: string
+				function?: { name?: string; arguments?: string }
+			}[]
 		}
-		message?: { tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] }
+		message?: {
+			tool_calls?: {
+				index?: number
+				id?: string
+				function?: { name?: string; arguments?: string }
+			}[]
+		}
 		finish_reason?: string | null
 	}[]
 	usage?: { prompt_tokens?: number; completion_tokens?: number }
@@ -115,18 +126,8 @@ async function* sseLines(res: Response, signal?: AbortSignal): AsyncGenerator<st
 }
 
 /** Map a provider-safe alias to the internal dotted tool name. */
-export function mapToolAlias(alias: string): string {
-	const table: Record<string, string> = {
-		shell_query: 'backend.shell_tools.tool_shell_query',
-		shell_read_output: 'backend.shell_tools.tool_shell_read_output',
-		shell_top_commands: 'backend.shell_tools.tool_top_commands',
-		shell_exec: 'backend.shell_tools.tool_shell_exec',
-		shell_send_input: 'backend.shell_tools.tool_shell_send_input',
-		shell_browse: 'backend.shell_tools.tool_shell_browse',
-	}
-	if (table[alias]) return table[alias]
-	if (alias.startsWith('tool_shell_') || alias.startsWith('backend.')) return alias
-	return alias
+export function mapToolAlias(alias: string, table?: Record<string, string>): string {
+	return table && Object.hasOwn(table, alias) ? table[alias] : alias
 }
 
 export class OpenRouterAdapter implements AiAdapter {
@@ -163,6 +164,7 @@ export class OpenRouterAdapter implements AiAdapter {
 			`${this.config.baseUrl ?? OPENROUTER_BASE_URL}/chat/completions`,
 			{
 				method: 'POST',
+				redirect: 'error',
 				headers: {
 					'content-type': 'application/json',
 					authorization: `Bearer ${this.config.apiKey}`,
@@ -172,6 +174,14 @@ export class OpenRouterAdapter implements AiAdapter {
 				body: JSON.stringify({
 					model: this.config.model,
 					stream: true,
+					...(opts.tools?.length
+						? {
+								tools: opts.tools.map(({ name, schema }) => ({
+									type: 'function',
+									function: { name, parameters: schema },
+								})),
+							}
+						: {}),
 					stream_options: { include_usage: true },
 					messages: [
 						...(opts.system ? [{ role: 'system', content: opts.system }] : []),
@@ -184,16 +194,11 @@ export class OpenRouterAdapter implements AiAdapter {
 			}
 		)
 		if (!res.ok) {
-			const body = await res.text().catch(() => '')
-			throw new Error(
-				sanitizeUpstreamError(
-					`openrouter: HTTP ${res.status}${body ? ` ${body.slice(0, 200)}` : ''}`
-				)
-			)
+			throw new Error(`openrouter: HTTP ${res.status}`)
 		}
 
 		let usage: ProviderUsage | undefined
-		let terminal: RunTerminalReason = 'completed'
+		let terminal: RunTerminalReason = 'failed'
 		try {
 			let pending: string[] = []
 			// Fragmented tool calls: index -> partial id/args; names kept
@@ -204,13 +209,17 @@ export class OpenRouterAdapter implements AiAdapter {
 				if (!pending.length) return
 				const data = pending.join('\n')
 				pending = []
-				if (data === '[DONE]') return
+				if (data === '[DONE]') {
+					terminal = 'completed'
+					return
+				}
 				let chunk: ChatChunk
 				try {
 					chunk = JSON.parse(data) as ChatChunk
 				} catch {
 					return
 				}
+				if ('error' in chunk) throw new Error('provider failure')
 				const u = toUsage(chunk)
 				if (u) usage = { ...usage, ...u }
 				const choice = chunk.choices?.[0]
@@ -229,7 +238,7 @@ export class OpenRouterAdapter implements AiAdapter {
 				for (const tc of [...streamed, ...closed]) {
 					const fn = tc.function
 					if (!fn) continue
-					const key = '0'
+					const key = String(tc.index ?? 0)
 					const cur = toolArgs.get(key) ?? { id: tc.id, name: undefined, args: '' }
 					if (tc.id && !cur.id) cur.id = tc.id
 					if (fn.name) toolNames.set(key, fn.name)
@@ -261,7 +270,11 @@ export class OpenRouterAdapter implements AiAdapter {
 						}
 					}
 				}
-				if (fr && fr !== 'stop' && fr !== 'end_turn' && fr !== 'tool_calls') terminal = 'failed'
+				if (fr) {
+					if (!['stop', 'end_turn', 'tool_calls'].includes(fr))
+						throw new Error('incomplete response')
+					terminal = 'completed'
+				}
 			}
 			for await (const line of sseLines(res, opts.signal)) {
 				if (line.startsWith('data:')) {

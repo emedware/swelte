@@ -12,18 +12,18 @@ import type {
 export type { ToolDispatchModule, ToolDispatchTarget, ToolManifest, ToolManifestEntry }
 
 /** Plugin registration (vite config): `swelte({ plugins: [toolsPlugin] })`,
- *  plus `agentPlugin` for programmatic (agent-JS) calls. Node-only. */
-import { createAgentPlugin, createToolsPlugin } from './build.js'
+ *  `agentPlugin` for programmatic (agent-JS) calls. Node-only. */
+import { agentCModuleDir, createAgentPlugin, createToolsPlugin } from './build.js'
 
-export { createAgentPlugin, createToolsPlugin }
+export { agentCModuleDir, createAgentPlugin, createToolsPlugin }
 export const toolsPlugin = createToolsPlugin()
 export const agentPlugin = createAgentPlugin()
 
 /** Build-time helpers for routes/tests that validate manifests and emit
  *  bindings at generate time (node-only; browser code never imports them).
  *  Re-exported from `./build.js` (which also carries the type contracts
- *  above, the agent bridge + `agentQjsModuleDir`, and the plugin factories —
- *  single implementation module for the tools subpath). */
+ *  above, the agent bridge + `agentQjsModuleDir`, and
+ *  the plugin factories — single implementation module for the tools subpath). */
 export {
 	agentBridgeSrc,
 	agentQjsModuleDir,

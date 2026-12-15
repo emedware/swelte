@@ -4,7 +4,7 @@
 //
 // Ordinary text clients link `session` instead of the agent evaluator
 // (`agent_eval` stays behind the optional agent plugin). Transport
-// endpoints stay in the app: this module owns the contract, never HTTP.
+// endpoints stay in the app: this module owns provider HTTP.
 module ai_session
 
 import json
@@ -14,14 +14,14 @@ import time
 // sequenced deltas, one terminal outcome). Credentials never enter here.
 pub struct AiSessionRequest {
 pub:
-	run_id    string
-	output_id string = 'out-text'
-	adapter   string
-	model     string
-	prompt    string
-	system    string
-	max_tokens int
-	temperature f64 = -1
+	run_id        string
+	output_id     string = 'out-text'
+	adapter       string
+	model         string
+	prompt        string
+	system        string
+	max_tokens    int
+	temperature   f64 = -1
 	allowed_tools []string
 }
 
@@ -64,18 +64,15 @@ pub fn (mut c AiEventCursor) next() int {
 
 // Serialize one envelope+payload pair as a single SSE message frame.
 pub fn ai_session_sse_emit(run_id string, output_id string, kind string, seq int, payload string) string {
-	return 'event: ' + kind + '\ndata: {"envelope":{"runId":"' + run_id + '","outputId":"' +
-		output_id + '","kind":"' + kind + '","seq":' + seq.str() + '},"payload":' + payload +
-		'}\n\n'
+	return 'event: ' + kind + '\ndata: {"envelope":{"runId":' + json.encode(run_id) +
+		',"outputId":' + json.encode(output_id) + ',"kind":' + json.encode(kind) + ',"seq":' +
+		seq.str() + '},"payload":' + payload + '}\n\n'
 }
 
 pub fn ai_session_terminal_frame(run_id string, output_id string, seq int, reason string, err_msg string) string {
-	if err_msg == '' {
-		return ai_session_sse_emit(run_id, output_id, 'terminal', seq, '{"reason":"' + reason +
-			'"}')
-	}
-	return ai_session_sse_emit(run_id, output_id, 'terminal', seq, '{"reason":"' + reason +
-		'","error":' + json.encode(err_msg) + '}')
+	mut payload := '{"reason":' + json.encode(reason)
+	if err_msg != '' { payload += ',"error":' + json.encode(err_msg) }
+	return ai_session_sse_emit(run_id, output_id, 'terminal', seq, payload + '}')
 }
 
 // Sanitize an upstream failure for the client: redacts bearer tokens,
@@ -101,7 +98,8 @@ fn ai_session_redact_secret(s string, marker string) string {
 	for idx >= 0 {
 		start := idx + marker.len
 		mut end := start
-		for end < out.len && out[end] != ` ` && out[end] != `"` && out[end] != `'` && out[end] != `\n` && out[end] != `;` {
+		for end < out.len && out[end] != ` ` && out[end] != `"` && out[end] != `'`
+			&& out[end] != `\n` && out[end] != `;` {
 			end++
 		}
 		if end > start {
@@ -113,8 +111,6 @@ fn ai_session_redact_secret(s string, marker string) string {
 	}
 	return out
 }
-// Part 2: tool wire shapes, canonical args, registry, host lifecycle.
-// Appended to session.v (same `ai_session` module).
 
 pub struct AiSessionToolDef {
 pub:
@@ -161,39 +157,6 @@ pub fn ai_session_tools_anthropic(tool_defs string) string {
 		out += '{"name":' + json.encode(d.name) + ',"input_schema":' + d.input + '}'
 	}
 	return out + ']'
-}
-
-pub struct AiSessionQueryArgs {
-pub:
-	cmd string
-}
-
-pub struct AiSessionReadArgs {
-pub:
-	since_seq int
-	limit     int
-}
-
-// Canonical tool arguments: whitespace variants of one read share one
-// argument identity. Returns the canonical JSON for hashing + dispatch.
-pub fn ai_session_canon_args(tool string, raw_args string) string {
-	if tool.ends_with('tool_shell_query') || tool == 'shell_query' {
-		q := json.decode(AiSessionQueryArgs, raw_args) or { return raw_args }
-		return json.encode(AiSessionQueryArgs{ cmd: q.cmd.trim_space() })
-	}
-	if tool.ends_with('tool_shell_read_output') || tool == 'shell_read_output' {
-		r := json.decode(AiSessionReadArgs, raw_args) or { return raw_args }
-		since := if r.since_seq < 0 { 0 } else { r.since_seq }
-		limit := if r.limit <= 0 {
-			5
-		} else if r.limit > 5 {
-			5
-		} else {
-			r.limit
-		}
-		return json.encode(AiSessionReadArgs{ since_seq: since, limit: limit })
-	}
-	return raw_args
 }
 
 // Non-cryptographic argument identity for repeat detection (metadata only).

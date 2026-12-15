@@ -16,16 +16,19 @@ const wsRoot = resolve(pkgRoot, '..', '..')
 function packedTarball() {
 	if (process.env.SWELTE_AI_TARBALL) return resolve(process.env.SWELTE_AI_TARBALL)
 	// Pack the workspace package (not the monorepo root): `--workspace` from
-	// the repo root selects engine/ai's manifest.
+	// the repo root selects engine/ai's manifest. The archive lands in a
+	// private temp dir — never the workspace root — so an existing archive
+	// there is left untouched and packing leaves no trace behind.
+	const packDir = mkdtempSync(join(tmpdir(), 'swelte-ai-pack-'))
 	const runOpts = { cwd: wsRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }
 	const out = execFileSync('npm', ['pack', '--workspace=@swelte/ai', '--dry-run', '--json', '--ignore-scripts', '--silent'], runOpts)
 	const [entry] = JSON.parse(out)
-	// --dry-run prints the name but writes nothing: pack for real into the
-	// workspace root, then point at it (removed by the caller after install).
-	const filename = join(wsRoot, entry.filename)
-	if (!existsSync(filename)) {
-		execFileSync('npm', ['pack', '--workspace=@swelte/ai', '--ignore-scripts', '--silent'], { cwd: wsRoot, stdio: 'pipe' })
-	}
+	const existing = join(wsRoot, entry.filename)
+	const before = existsSync(existing) ? readFileSync(existing) : undefined
+	execFileSync('npm', ['pack', '--workspace=@swelte/ai', '--ignore-scripts', '--silent', '--pack-destination', packDir], { cwd: wsRoot, stdio: 'pipe' })
+	assert.deepEqual(existsSync(existing) ? readFileSync(existing) : undefined, before)
+	const filename = join(packDir, entry.filename)
+	assert.ok(existsSync(filename), `packed tarball missing: ${filename}`)
 	return resolve(filename)
 }
 
@@ -41,7 +44,7 @@ try {
 	// `npm install <dir>` replaces the first instead of adding to it.
 	const specs = [tarball]
 	const coreDir = join(wsRoot, 'engine', 'core')
-	if (existsSync(coreDir)) specs.push(coreDir)
+	if (existsSync(coreDir)) specs.push(coreDir, join(wsRoot, 'engine', 'qjs'))
 	execFileSync('npm', ['install', '--no-save', '--no-package-lock', '--ignore-scripts', '--no-audit', '--no-fund', ...specs], {
 		cwd: probe,
 		stdio: 'pipe',
@@ -65,6 +68,7 @@ try {
 			`assert.ok(typeof src.createToolsPlugin === 'function', 'tools: factory callable')`,
 			`const plug = src.createToolsPlugin()`,
 			`assert.equal(plug.name, 'tools', 'tools: plugin name')`,
+			`assert.equal(src.createAgentPlugin().name, 'agent', 'agent plugin name')`,
 			`// Public contract types resolve from both entries (package/ is not an export subpath).`,
 			`const req = createRequire(import.meta.url)`,
 			`const pkgDir = dirname(req.resolve('@swelte/ai/package.json'))`,
@@ -76,11 +80,16 @@ try {
 			`assert.match(await import('node:fs').then(fs => fs.readFileSync(indexDts, 'utf8')), /tools-types\\.js/, 'index.d.ts re-exports shared types')`,
 			`// QuickJS V module locatable through the installed package.`,
 			`const pkgFile = req.resolve('@swelte/ai/package.json')`,
-			`const agentV = join(dirname(pkgFile), 'v', 'agent.v')`,
-			`assert.ok(existsSync(agentV), 'v/agent.v ships in the tarball')`,
+			`const agentV = join(dirname(pkgFile), 'v', 'agent_eval', 'agent.v')`,
+			`assert.ok(existsSync(agentV), 'v/agent_eval/agent.v ships in the tarball')`,
 			`const dir = tools.agentQjsModuleDir()`,
-			`assert.equal(dir, dirname(agentV), 'agentQjsModuleDir resolves the installed v/ dir')`,
-			`console.log('tarball check ok: both entries, public types, v/agent.v')`,
+			`assert.equal(dir, dirname(agentV), 'agentQjsModuleDir resolves the installed agent_eval dir')`,
+			`const sessionV = join(dirname(pkgFile), 'v', 'ai_session', 'ai_session.v')`,
+			`assert.ok(existsSync(sessionV), 'v/ai_session/ai_session.v ships in the tarball')`,
+			`const bridgeSrc = tools.agentBridgeSrc('/abs/libqjs.a', '/abs/c', 1000, 16, { lib: '/abs/agent.a', cDir: '/abs/agent-c' })`,
+			`assert.ok(bridgeSrc.includes('module agent'), 'bridge stays module agent')`,
+			`tools.agentCModuleDir();`,
+			`console.log('tarball check ok: both entries, public types, v dirs')`,
 		].join('\n'),
 	)
 	try {
@@ -91,6 +100,36 @@ try {
 		throw e
 	}
 	console.log('tarball check ok (probe)')
+	const sessionVRef = () => join(aiDir, 'v', 'ai_session', 'ai_session.v')
+	assert.ok(existsSync(sessionVRef()), 'installed ai_session.v present for the V consumer probe')
+	// TypeScript consumer: compile against BOTH public entries (index + tools)
+	// using only the installed package — proves the published types resolve
+	// outside the workspace.
+	const tsConsumer = join(probe, 'consumer.ts')
+	writeFileSync(
+		tsConsumer,
+		[
+			`import type { AiRegistryEntry } from '@swelte/ai'`,
+			`import { createToolsPlugin, createAgentPlugin } from '@swelte/ai/tools'`,
+			`const entries: AiRegistryEntry[] = []`,
+			`export const plugins = [createToolsPlugin(), createAgentPlugin()]`,
+			`export const count: number = entries.length + plugins.length`,
+		].join('\n'),
+	)
+	try {
+		execFileSync(
+			resolve(wsRoot, 'node_modules', 'typescript', 'bin', 'tsc'),
+			['--noEmit', '--strict', '--skipLibCheck', '--module', 'nodenext', '--target', 'es2022', tsConsumer],
+			{ cwd: probe, stdio: 'pipe' },
+		)
+	} catch (e) {
+		const out = (e.stdout ? String(e.stdout) : '') + (e.stderr ? String(e.stderr) : '')
+		console.error('TS consumer compile failed; probe kept at', probe, out.slice(0, 4000))
+		throw e
+	}
+	console.log('ts consumer ok (both public entries)')
+	const { runNativeTests } = await import('./native-session.mjs')
+	await runNativeTests(probe, wsRoot)
 	const packed = JSON.parse(
 		execFileSync('npm', ['pack', '--workspace=@swelte/ai', '--dry-run', '--json', '--ignore-scripts', '--silent'], {
 			cwd: wsRoot,
@@ -99,12 +138,12 @@ try {
 		}),
 	)[0]
 	const paths = packed.files.map((f) => f.path)
-	for (const need of ['package/index.js', 'package/index.d.ts', 'package/tools.js', 'package/tools.d.ts', 'package/build.js', 'package/build.d.ts', 'package/tools-types.js', 'package/tools-types.d.ts', 'v/agent.v', 'c/swelte_agent.c']) {
+	for (const need of ['package/index.js', 'package/index.d.ts', 'package/tools.js', 'package/tools.d.ts', 'package/build.js', 'package/build.d.ts', 'package/tools-types.js', 'package/tools-types.d.ts', 'v/agent_eval/agent.v', 'v/ai_session/ai_session.v', 'c/swelte_agent.c']) {
 		assert.ok(paths.includes(need), `tarball ships ${need}`)
 	}
 	console.log('tarball files ok')
 } finally {
 	if (process.env.SWELTE_AI_TARBALL_KEEP) console.log('probe kept at', probe)
 	else rmSync(probe, { recursive: true, force: true })
-	if (madeTarball) rmSync(tarball, { force: true })
+	if (madeTarball) rmSync(dirname(tarball), { recursive: true, force: true })
 }

@@ -32,6 +32,7 @@ export interface AnthropicRunOptions {
 	maxTokens?: number
 	temperature?: number
 	signal?: AbortSignal
+	tools?: { name: string; schema: Record<string, unknown> }[]
 }
 
 /** Native Messages SSE event subset used here. */
@@ -132,6 +133,7 @@ export class AnthropicAdapter implements AiAdapter {
 			`${this.config.baseUrl ?? ANTHROPIC_BASE_URL}/v1/messages`,
 			{
 				method: 'POST',
+				redirect: 'error',
 				headers: {
 					'content-type': 'application/json',
 					'x-api-key': this.config.apiKey,
@@ -140,6 +142,9 @@ export class AnthropicAdapter implements AiAdapter {
 				body: JSON.stringify({
 					model: this.config.model,
 					stream: true,
+					...(opts.tools?.length
+						? { tools: opts.tools.map(({ name, schema }) => ({ name, input_schema: schema })) }
+						: {}),
 					max_tokens: opts.maxTokens ?? 1024,
 					...(opts.system ? { system: opts.system } : {}),
 					messages: [{ role: 'user', content: input }],
@@ -149,15 +154,10 @@ export class AnthropicAdapter implements AiAdapter {
 			}
 		)
 		if (!res.ok) {
-			const body = await res.text().catch(() => '')
-			throw new Error(
-				sanitizeAnthropicError(
-					`anthropic: HTTP ${res.status}${body ? ` ${body.slice(0, 200)}` : ''}`
-				)
-			)
+			throw new Error(`anthropic: HTTP ${res.status}`)
 		}
 		let usage: ProviderUsage | undefined
-		let terminal: RunTerminalReason = 'completed'
+		let terminal: RunTerminalReason = 'failed'
 		try {
 			let event = ''
 			// Fragmented tool_use blocks: partial_json shards accumulate per
@@ -222,7 +222,11 @@ export class AnthropicAdapter implements AiAdapter {
 						payload: { text: parsed.delta.text },
 					}
 				}
-				if (kind === 'message_error' || kind === 'error') terminal = 'failed'
+				if (kind === 'message_stop') {
+					terminal = 'completed'
+					break
+				}
+				if (kind === 'message_error' || kind === 'error') break
 			}
 		} catch (e) {
 			if (opts.signal?.aborted || (e as Error).message.includes('cancelled')) terminal = 'cancelled'
@@ -259,18 +263,8 @@ export function anthropicFromEnv(
 }
 
 /** Map a provider-safe alias to the internal dotted tool name. */
-export function mapAnthropicAlias(alias: string): string {
-	const table: Record<string, string> = {
-		shell_query: 'backend.shell_tools.tool_shell_query',
-		shell_read_output: 'backend.shell_tools.tool_shell_read_output',
-		shell_top_commands: 'backend.shell_tools.tool_top_commands',
-		shell_exec: 'backend.shell_tools.tool_shell_exec',
-		shell_send_input: 'backend.shell_tools.tool_shell_send_input',
-		shell_browse: 'backend.shell_tools.tool_shell_browse',
-	}
-	if (table[alias]) return table[alias]
-	if (alias.startsWith('tool_shell_') || alias.startsWith('backend.')) return alias
-	return alias
+export function mapAnthropicAlias(alias: string, table?: Record<string, string>): string {
+	return table && Object.hasOwn(table, alias) ? table[alias] : alias
 }
 
 /** Sanitize an upstream failure: no credentials or raw bodies. */

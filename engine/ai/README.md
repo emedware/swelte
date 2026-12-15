@@ -59,7 +59,7 @@ for await (const event of adapter.run('hello', { input: ['text'], output: ['text
 }
 ```
 
-Provider adapters take an injected `fetch` (tests) or read the key from the app server env (`openRouterFromEnv`, `openAiFromEnv`, `anthropicFromEnv` — never the browser or a bundle). Each adapter gates on `checkXFit` (model allowlist + text/tools) and throws before any network on mismatch. Tool deltas accumulate fragmented `arguments` shards per call id and emit one `tool.progress` event; provider-safe aliases (`shell_query`) map to the internal dotted name before dispatch. Upstream failures are sanitized (no credentials or raw bodies). Capability routing (`selectAdapter` + `routeAdapter`) picks the first covering adapter, filtered by latency/budget and sorted by latency, stable by name.
+Provider adapters take an injected `fetch` (tests) or read the key from the app server env (`openRouterFromEnv`, `openAiFromEnv`, `anthropicFromEnv` — never the browser or a bundle). Each adapter gates on `checkXFit` (model allowlist + text/tools) and throws before any network on mismatch. Tool deltas accumulate fragmented `arguments` shards per call id and emit one `tool.progress` event; the session maps configured provider aliases to qualified names before dispatch. Upstream failures are sanitized (no credentials or raw bodies). Capability routing (`selectAdapter` + `routeAdapter`) picks the first covering adapter, filtered by latency/budget and sorted by latency, stable by name.
 
 ### Session transport (browser-safe)
 
@@ -170,13 +170,13 @@ src/lib/   envelope + capabilities (base) · adapters + openrouter/openai/anthro
 src/plugin/  tools (node-only re-export: plugin registration + build helpers) ·
              build (node-only generator: plugin factories + manifest/bindings/dispatcher/bridge)
 src/routes/  library dogfood (local demo, never published)
-v/agent.v    AI-owned QuickJS module (module agent_eval: budgets, failure taxonomy)
-v/session.v  AI-owned session module (module ai_session: events, registry,
+v/agent_eval/agent.v  AI-owned QuickJS module (module agent_eval: budgets, failure taxonomy)
+v/ai_session/ai_session.v  AI-owned session module (module ai_session: events, registry,
              tool wire shapes, host lifecycle — no QuickJS, ordinary text clients)
 c/           swelte_agent.{c,h} eval entry (fresh context, caps, binding dispatch, no I/O globals)
 ```
 
-The vendored QuickJS engine lives in `@swelte/qjs` (`engine/qjs/`). This package owns its glue: the agent consumer (`@swelte/ai`) owns `swelte_agent.*` + `v/agent.v` and links its glue archive after the shared engine archive (dependency-ordered link, same as the SSR adapter in `engine/ssr-qjs/c/`). The agent bridge source (`module agent`, `agent_run_eval` over the AI glue + engine archives) is emitted by `agentBridgeSrc`; the V host owns approval (see spec §C). The module concept map
+The vendored QuickJS engine lives in `@swelte/qjs` (`engine/qjs/`). This package owns its glue: the agent consumer (`@swelte/ai`) owns `swelte_agent.*` + `v/agent_eval/agent.v` and links its glue archive after the shared engine archive (dependency-ordered link, same as the SSR adapter in `engine/ssr-qjs/c/`). The agent bridge source (`module agent`, `agent_run_eval` over the AI glue + engine archives) is emitted by `agentBridgeSrc`; the V host owns approval (see spec §C). The module concept map
 (class + flow diagrams, layering rules) lives in the
 [AI sessions spec](../../openspec/specs/ai/reference.md).
 
@@ -187,6 +187,94 @@ npm run build     # local app (src/routes) → dist/
 npm run package   # reusable src/lib → package/ (validates publication metadata)
 npm test          # tsc + node:test over dist-test/
 ```
+
+## Server-only V session module (`@swelte/ai/v/ai_session.v`)
+
+Import `npm_swelte_ai.ai_session` from V through the declared server-only export.
+Swelte stages it from the installed package without an extra plugin.
+Use `toolsPlugin` for generated native tools and `agentPlugin` only for QuickJS.
+
+### Native sessions
+
+```v
+module main
+
+import npm_swelte_ai.ai_session as ai
+
+fn forward(frame string) {
+	print(frame)
+}
+
+fn main() {
+	service := ai.Service{
+		providers: [
+			ai.Provider{
+				entry: ai.AiRegistryEntry{adapter: 'deterministic', model_id: 'offline'}
+			},
+		]
+	}
+	mut run := service.start('local-user', ai.AiSessionRequest{
+		run_id: 'demo-1'
+		adapter: 'deterministic'
+		model: 'offline'
+		prompt: 'Hello'
+	}, forward)!
+	run.submit()!
+}
+```
+
+The application owns the endpoint and authenticates the caller. Configure each
+`Provider` on the server with its own `key`, `entry.model_id`, `entry.adapter`,
+and `entry.base_url`. Use the OpenRouter API v1 base for `openrouter`, the
+OpenAI v1 base for `openai`, or the Anthropic v1 base for `anthropic`. The
+service appends `/chat/completions`, `/responses`, or `/messages` respectively.
+Use HTTPS. The local fixture uses IPv4 loopback HTTP. Keep the provider registry
+private. Send only `service.models()` to the client. A configured
+`credits_url` and `supports_credits` enable `service.credits(adapter, model)`.
+Project the account fields needed by the UI from its provider JSON.
+
+Set `Limits` on the service for HTTP timeouts, approval lifetime, maximum
+model rounds and optional latency and cost ceilings. A ceiling excludes
+providers with unknown metrics. Rejected starts return an error before I/O.
+After submission, forward each SSE frame to the client. Text deltas, tool
+progress, approval requests and control events share one increasing sequence.
+A control payload with `end: true` ends its output. Usage arrives on control
+events. Only `terminal` ends the run. A failed submit can already have emitted
+the terminal frame, so avoid sending a second one. Stop cancels local delivery
+while a blocked HTTP worker exits on its next read or timeout.
+
+### Native tools and migration
+
+Register each `Tool` with its qualified name, unique provider-safe alias, JSON
+schema, side-effect flag and a validator for that schema. The application
+supplies the validator and the live permission check. `Host.authorize` receives
+an empty argument string for discovery and actual JSON before dispatch.
+`Host.dispatch` takes the selected names, qualified name, arguments, caller
+and operation ID. Read-only calls may delegate directly to
+`tools.swelte_tool_dispatch`. For side effects, record the exact approved
+binding in the generated dispatcher before calling it. See
+`tests/session_consumer.v` for the working adapter.
+
+Keep the run server-side across requests. On `approval.request`, submission
+pauses. Use `run.approval()` to retrieve the binding, authenticate the
+decision against the caller and compare the submitted operation with that
+binding. Only `decide(op, .approved)` can claim a pending action. A successful
+decision returns its actual result. Call `resume(op)` once to send that result
+back to the model. Duplicate matching decisions replay the receipt, never
+the action. The run stores receipts in memory. Apps that require recovery
+after restart must persist receipts and decisions themselves. Stop cannot
+undo a side effect already started.
+
+Existing TypeScript imports remain available. Provide `aliasTable` (wire alias
+to qualified name) and `toolSchemas` (qualified name to schema) explicitly.
+For the compatibility lifecycle, call `complete(op, output)` after host execution
+to obtain a single-use continuation. Migrate new backend work to the V
+service. Future programmatic calls and MCP sources can reuse the host policy,
+identity and dispatch boundary. Neither is required for named calls.
+
+Run `npm run test:native` in this package for installed V and TypeScript
+consumers, local provider fixtures and the separate optional evaluator build.
+These tests do not certify live providers.
 
 ## Design docs
 

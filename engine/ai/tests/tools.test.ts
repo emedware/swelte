@@ -960,7 +960,8 @@ pub fn publish(args PageArgs) ![]PageRow {
 				// Build both archives in the probe dir (engine + AI glue).
 				const { buildQjsLib } = require('@swelte/qjs') as typeof import('@swelte/qjs')
 				const built = buildQjsLib({ root: dir, outDir: '.' }) as { lib: string; cDir: string }
-				const agentLib = buildQjsLib({ root: dir, outDir: '.', sourceDir: path.join(qjsSrc, '..', 'c'), archiveName: 'qjs_agent' })
+				const { agentCModuleDir } = require('../src/plugin/build.js') as typeof import('../src/plugin/build.js')
+				const agentLib = buildQjsLib({ root: dir, outDir: '.', sourceDir: agentCModuleDir(), archiveName: 'qjs_agent' })
 				fs.writeFileSync(path.join(agentDst, 'agent_bridge.v'), agentBridgeSrc(built.lib, built.cDir, 1000, 16, { lib: agentLib.lib, cDir: agentLib.cDir }))
 				fs.writeFileSync(
 					path.join(dir, 'probe_main.v'),
@@ -1024,14 +1025,14 @@ pub fn publish(args PageArgs) ![]PageRow {
 			}
 		})
 		it('agentQjsModuleDir resolves AI-owned evaluation sources', async () => {
- const fs = require('node:fs') as typeof import('node:fs')
- const path = require('node:path') as typeof import('node:path')
- const { agentQjsModuleDir } = await import('../src/plugin/build.js')
- const dir = agentQjsModuleDir()
- assert.ok(fs.existsSync(path.join(dir, 'agent.v')))
- assert.ok(fs.existsSync(path.join(dir, '..', 'c', 'swelte_agent.c')))
- assert.ok(!fs.existsSync(path.join(dir, '..', 'c', 'swelte_render.c')))
- })
+			const fs = require('node:fs') as typeof import('node:fs')
+			const path = require('node:path') as typeof import('node:path')
+			const { agentQjsModuleDir, agentCModuleDir } = await import('../src/plugin/build.js')
+			const dir = agentQjsModuleDir()
+			assert.ok(fs.existsSync(path.join(dir, 'agent.v')))
+			assert.ok(fs.existsSync(path.join(agentCModuleDir(), 'swelte_agent.c')))
+			assert.ok(!fs.existsSync(path.join(agentCModuleDir(), 'swelte_render.c')))
+		})
 		it('agent bridge source carries the shared-link contract', async () => {
 			const { agentBridgeSrc } = await import('../src/plugin/build.js')
 			const src = agentBridgeSrc('/abs/libqjs.a', '/abs/c', 1000, 16, {

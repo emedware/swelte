@@ -53,6 +53,7 @@ export interface AiSessionConfig {
 	fetch?: typeof fetch
 	pricing?: PriceTable
 	aliasTable?: Record<string, string>
+	toolSchemas?: Record<string, Record<string, unknown>>
 }
 
 export interface AiHostCallbacks {
@@ -64,6 +65,7 @@ export interface AiHostCallbacks {
 }
 
 export interface AiPendingOp {
+	expiresAt?: number
 	caller: string
 	opId: string
 	tool: string
@@ -80,8 +82,7 @@ export interface AiOpReceipt {
 	continuation?: string
 }
 export function mapAlias(alias: string, table?: Record<string, string>): string {
-	if (table?.[alias]) return table[alias]
-	return mapToolAlias(alias)
+	return mapToolAlias(alias, table)
 }
 
 export function sanitizeSessionError(raw: string, adapter?: string): string {
@@ -148,25 +149,49 @@ export function submitSession(
 		envelope: { runId, outputId, kind: 'terminal', seq: next() },
 		payload: { reason, error: sanitizeSessionError(error, req.adapter) },
 	})
-	const entry = cfg.registry.find((e) => e.modelId === req.model)
+	const entry = cfg.registry.find((e) => e.modelId === req.model && e.adapter === req.adapter)
 	const selected = new Set(
 		host.selectTools ? host.selectTools(req.allowedTools ?? []) : (req.allowedTools ?? [])
 	)
 	const isCancelled = () => canceller?.isCancelled(runId) || host.cancelled?.(runId) || false
-	const requirements: RunRequirements = { input: ['text'], output: ['text'] }
+	const requirements: RunRequirements = {
+		input: ['text'],
+		output: ['text'],
+		toolCalls: selected.size > 0,
+	}
 	const caps = capsFor(req.adapter)
-	const build = () => buildAdapter(req.adapter, cfg, req.model)
+	const build = () =>
+		buildAdapter(req.adapter, { ...cfg, baseUrl: entry?.baseUrl ?? cfg.baseUrl }, req.model)
 
 	async function* runSession(): AsyncIterable<WireEvent> {
 		if (!entry) {
 			yield fail('failed', `unknown model: ${req.model}`)
 			return
 		}
-		if (entry.adapter !== req.adapter) {
-			yield fail('failed', `model ${req.model} is registered for ${entry.adapter}`)
+		if (isCancelled()) {
+			yield fail('cancelled', 'cancelled')
 			return
 		}
-		const built = build()
+		const tools = [...selected].map((internal) => ({
+			name:
+				Object.keys(cfg.aliasTable ?? {}).find((key) => cfg.aliasTable?.[key] === internal) ??
+				internal,
+			schema: cfg.toolSchemas?.[internal],
+		}))
+		if (
+			tools.some((t) => !entry.nativeTools || !t.schema || !/^[a-zA-Z0-9_-]{1,64}$/.test(t.name)) ||
+			new Set(tools.map((t) => t.name)).size !== tools.length
+		) {
+			yield fail('failed', 'missing or ambiguous tool definition')
+			return
+		}
+		let built: AiAdapter
+		try {
+			built = build()
+		} catch {
+			yield fail('failed', 'invalid provider configuration')
+			return
+		}
 		const candidate: AiAdapter = {
 			name: req.adapter,
 			model: req.model,
@@ -176,9 +201,14 @@ export function submitSession(
 			maxCostPer1k: built.maxCostPer1k,
 			run: built.run.bind(built),
 		}
-		const picked = routeAdapter(requirements, [candidate], routeOptions) ?? built
+		const picked = routeAdapter(requirements, [candidate], routeOptions)
+		if (!picked) {
+			yield fail('failed', 'no eligible provider')
+			return
+		}
 		try {
 			const runOpts = {
+				tools,
 				system: req.system,
 				maxTokens: req.maxTokens,
 				temperature: req.temperature,
@@ -196,23 +226,25 @@ export function submitSession(
 					}
 					return
 				}
+				let payload = event.payload
 				if (event.envelope.kind === 'tool.progress') {
 					const tool = (event.payload as { tool?: { name?: string } })?.tool?.name ?? ''
 					const internal = mapAlias(tool, cfg.aliasTable)
-					if (!selected.has(internal)) {
+					payload = { ...(event.payload as object), tool: { name: internal } }
+					if (!selected.has(internal) || !tools.some((t) => t.name === tool)) {
 						yield fail('failed', `tool not selected for this run: ${internal}`)
 						return
 					}
 				}
 				yield {
 					envelope: { runId, outputId, kind: event.envelope.kind, seq: next() },
-					payload: event.payload,
+					payload,
 				}
 				if (event.envelope.kind === 'terminal') return
 			}
 			yield {
 				envelope: { runId, outputId, kind: 'terminal', seq: next() },
-				payload: { reason: 'completed' },
+				payload: { reason: 'failed', error: 'premature EOF' },
 			}
 		} catch (e) {
 			if (isCancelled()) {
@@ -222,7 +254,7 @@ export function submitSession(
 				}
 				return
 			}
-			yield fail('failed', (e as Error).message ?? String(e))
+			yield fail('failed', 'provider failure')
 		}
 	}
 	return runSession()
@@ -240,30 +272,43 @@ export async function getSessionCredits(
 	cfg: AiSessionConfig,
 	modelId: string
 ): Promise<{ status: 'ok' | 'unsupported'; balance?: unknown }> {
-	const entry = cfg.registry.find((e) => e.modelId === modelId)
-	if (!entry || !entry.supportsCredits) return { status: 'unsupported' }
+	const entries = cfg.registry.filter((e) => e.modelId === modelId)
+	const entry = entries.length === 1 ? entries[0] : undefined
+	if (!entry || !entry.supportsCredits || (entry.adapter !== 'openrouter' && !entry.baseUrl))
+		return { status: 'unsupported' }
 	const fetchFn = cfg.fetch ?? fetch
 	const url = `${entry.baseUrl ?? cfg.baseUrl ?? 'https://openrouter.ai/api/v1'}/credits`
-	const res = await fetchFn(url, { headers: { authorization: `Bearer ${cfg.apiKey}` } })
+	const res = await fetchFn(url, {
+		redirect: 'error',
+		headers: { authorization: `Bearer ${cfg.apiKey}` },
+	})
 	if (!res.ok) throw new Error(sanitizeSessionError(`credits: HTTP ${res.status}`, entry.adapter))
 	const balance = (await res.json().catch(() => null)) as unknown
 	return { status: 'ok', balance }
 }
 
 export class AiHostLifecycle {
-	private parked = new Map<string, AiPendingOp & { decision?: AiDecision }>()
+	private parked = new Map<string, AiPendingOp>()
 	private receipts = new Map<string, AiOpReceipt>()
 	private stopped = new Set<string>()
+	private operations = new Map<string, AiPendingOp>()
+	private continuations = new Map<string, AiPendingOp>()
 	constructor(private host: AiHostCallbacks = {}) {}
 
 	park(op: AiPendingOp): void {
 		if (this.stopped.has(op.runId)) return
-		this.parked.set(op.opId, op)
+		if (this.operations.has(op.opId)) throw new Error('duplicate operation')
+		const binding = { ...op }
+		this.operations.set(op.opId, binding)
+		this.parked.set(op.opId, binding)
 		this.host.parkWaiting?.(op)
 	}
 
 	stop(runId: string): void {
 		this.stopped.add(runId)
+		for (const [key, op] of this.continuations) {
+			if (op.runId === runId) this.continuations.delete(key)
+		}
 		for (const [id, op] of [...this.parked.entries()]) {
 			if (op.runId === runId) this.parked.delete(id)
 		}
@@ -274,17 +319,26 @@ export class AiHostLifecycle {
 		decision: AiDecision,
 		caller: string,
 		tool: string,
-		argsJson: string
+		argsJson: string,
+		runId?: string
 	): AiOpReceipt {
+		const bound = this.operations.get(opId)
+		if (
+			bound &&
+			(bound.caller !== caller ||
+				bound.tool !== tool ||
+				bound.argsJson !== argsJson ||
+				(runId !== undefined && bound.runId !== runId))
+		)
+			throw new Error('approval mismatch')
 		const existing = this.receipts.get(opId)
 		if (existing) return existing
 		const op = this.parked.get(opId)
 		if (!op) throw new Error(`unknown approval: ${opId}`)
-		if (op.caller !== caller || op.tool !== tool || op.argsJson !== argsJson)
-			throw new Error(`approval mismatch for op ${opId}`)
+		if (op.expiresAt !== undefined && Date.now() >= op.expiresAt) decision = 'expired'
 		if (decision !== 'approved') {
 			const receipt: AiOpReceipt = { ok: false, output: '', status: decision }
-			this.receipts.set(opId, receipt)
+			this.receipts.set(opId, Object.freeze(receipt))
 			this.parked.delete(opId)
 			return receipt
 		}
@@ -293,19 +347,38 @@ export class AiHostLifecycle {
 			ok: true,
 			output: '',
 			status: 'approved',
-			continuation: `${opId}-result`,
 		}
-		this.receipts.set(opId, receipt)
+		this.receipts.set(opId, Object.freeze(receipt))
 		this.parked.delete(opId)
 		return receipt
 	}
 
+	/** Called by the host after it has recorded an actual result. */
+	complete(op: AiPendingOp, output: string): AiOpReceipt {
+		const bound = this.operations.get(op.opId)
+		const receipt = this.receipts.get(op.opId)
+		if (
+			!bound ||
+			bound.caller !== op.caller ||
+			bound.runId !== op.runId ||
+			bound.tool !== op.tool ||
+			bound.argsJson !== op.argsJson ||
+			!receipt?.ok
+		) {
+			throw new Error('unapproved result')
+		}
+		if (receipt.status === 'done') return receipt
+		const continuation = this.stopped.has(op.runId) ? undefined : crypto.randomUUID()
+		if (continuation) this.continuations.set(continuation, bound)
+		const result = { ok: true, output, status: 'done', continuation }
+		this.receipts.set(op.opId, Object.freeze(result))
+		return result
+	}
+
 	resume(continuation: string): AiPendingOp {
-		const op = this.host.takeContinuation?.(continuation)
-		if (op) return op
-		const base = continuation.replace(/-result$/, '')
-		const parked = this.parked.get(base)
-		if (!parked) throw new Error('unknown or consumed continuation')
-		return parked
+		const op = this.continuations.get(continuation)
+		if (!op || this.stopped.has(op.runId)) throw new Error('unknown or consumed continuation')
+		this.continuations.delete(continuation)
+		return { ...op }
 	}
 }
