@@ -18,10 +18,10 @@
   },
   "dependencies": {
     "@docvia/markdown": "^3.0.0",
-    "@swelte/ai": "^0.2.0",
-    "@swelte/core": "^0.2.0",
+    "@swelte/ai": "^0.2.2",
+    "@swelte/core": "^0.2.2",
     "@swelte/plus": "^0.2.1",
-    "@swelte/ssr-qjs": "^0.2.0",
+    "@swelte/ssr-qjs": "^0.2.1",
     "bits-ui": "^2.21.0",
     "clsx": "^2.1.1",
     "svelte": "^5.0.0",

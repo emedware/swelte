@@ -1,0 +1,26 @@
+{
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "ESNext",
+		"moduleResolution": "bundler",
+		"strict": true,
+		"skipLibCheck": true,
+		"allowJs": true,
+		"checkJs": false,
+		"esModuleInterop": true,
+		"forceConsistentCasingInFileNames": true,
+		"noEmit": true,
+		"types": ["vite/client", "svelte", "node"],
+		"lib": ["ES2022", "DOM", "DOM.Iterable"],
+		"paths": {
+			"#routes/*.v": ["./.swelte/types/routes/*.d.ts"],
+			"#lib/*.v": ["./.swelte/types/lib/*.d.ts"],
+			"#routes/*": ["./src/routes/*"],
+			"#lib/*": ["./src/lib/*"],
+			"$app/*": ["./.swelte/app/*"],
+			"#app/*": ["./.swelte/app/*", "./.swelte/*.d.ts"]
+		}
+	},
+	"include": ["src/**/*.ts", "src/**/*.svelte.ts", "src/**/*.svelte", "tests/**/*.test.ts", "tests/**/*.spec.ts", "vite.config.ts", ".swelte/types", ".swelte/v-shim.d.ts", ".swelte/app/*.d.ts", ".swelte/paths.d.ts", ".swelte/environment.d.ts"],
+	"exclude": ["dist", "dist-test", "node_modules", "package"]
+}

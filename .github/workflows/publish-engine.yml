@@ -103,7 +103,7 @@ jobs:
           --workspace=@swelte/ssr-qjs
           --workspace=@swelte/create
           --if-present
-          && npm run package --workspace=@swelte/ai
+          && npm run package --workspace=@swelte/ai --workspace=@swelte/media
 
       - name: Publish engine packages
         env:
@@ -123,7 +123,7 @@ jobs:
             ARGS+=(--dry-run)
           fi
           # Gate-approved list, dependency order.
-          for pkg in qjs vvm core plus ai mcp ssr-qjs create; do
+          for pkg in qjs vvm core plus ai media mcp ssr-qjs create; do
             case " $WANT " in
               *" $pkg "*) ;;
               *) echo "skip @swelte/$pkg (not approved by gate)"; continue ;;

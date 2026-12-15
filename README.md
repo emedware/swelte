@@ -28,6 +28,7 @@ Published on npm under the [`@swelte` scope](https://www.npmjs.com/org/swelte):
 | `@swelte/mcp` | [![npm version](https://img.shields.io/npm/v/@swelte/mcp.svg)](https://www.npmjs.com/package/@swelte/mcp) | MCP server — route tree, type contracts, diagnostics for IDE agents (`swelte-mcp`) |
 | `@swelte/vvm` | [![npm version](https://img.shields.io/npm/v/@swelte/vvm.svg)](https://www.npmjs.com/package/@swelte/vvm) | V Version Manager — installs and manages V toolchains (`vvm`, `v` shim) |
 | `@swelte/plus` | [![npm version](https://img.shields.io/npm/v/@swelte/plus.svg)](https://www.npmjs.com/package/@swelte/plus) | Jobs + embedded DB plugins — scheduled `@[cron]` ticks (retry, dead-letter, tick log), embedded SQLite/KV (`swelte migrate`, `src/lib/backend/db.v`), rooms/sockets hub (`emit(room, msg)`, register via `plugins: [jobsPlugin, dbPlugin, roomsPlugin]`) |
+| `@swelte/media` | [![npm version](https://img.shields.io/npm/v/@swelte/media.svg)](https://www.npmjs.com/package/@swelte/media) | Typed media tracks/assets and independent local capture/playback with explicit ownership and bounded buffering (optional; no AI or remote server) |
 
 ```sh
 npm install @swelte/core

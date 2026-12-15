@@ -1,0 +1,27 @@
+{
+  "name": "media-example",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "swelte dev",
+    "build": "swelte build",
+    "preview": "swelte preview",
+    "check:svelte": "svelte-check --compiler-warnings \"a11y:ignore\"",
+    "test:fake": "node tests/fake-device.test.mjs",
+    "test:browser": "npm run build && node --test tests/browser.fixture.mjs",
+    "test:native": "npm run package --prefix ../../engine/media && node tests/tarball-ssr.test.mjs"
+  },
+  "dependencies": {
+    "@swelte/core": "^0.2.2",
+    "@swelte/media": "^0.2.0",
+    "svelte": "^5.0.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.0",
+    "@swelte/ssr-qjs": "^0.2.1",
+    "@types/node": "^26.6.6",
+    "typescript": "^5.0.0",
+    "vite": "^6.0.0"
+  }
+}
