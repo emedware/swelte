@@ -36,6 +36,11 @@
       "types": "./package/anthropic.d.ts",
       "svelte": "./package/anthropic.js",
       "default": "./package/anthropic.js"
+    },
+    "./components": {
+      "types": "./package/components/index.d.ts",
+      "svelte": "./package/components/index.js",
+      "default": "./package/components/index.js"
     }
   },
   "files": [
@@ -54,7 +59,8 @@
     "check": "swelte check",
     "check:svelte": "svelte-check --compiler-warnings \"a11y:ignore\"",
     "package": "swelte package && node scripts/compile-plugin.mjs",
-    "pretest": "tsc -p tsconfig.test.json",
+    "test:components": "npm run package && node tests/components-browser.test.mjs",
+    "pretest": "npm run package && tsc -p tsconfig.test.json",
     "test": "node --test --test-reporter=spec \"dist-test/**/*.test.js\"",
     "prepublishOnly": "npm run package"
   },

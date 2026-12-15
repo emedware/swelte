@@ -23,6 +23,24 @@ export type {
 	RunRequirements,
 } from './capabilities.js'
 export { capabilityFailure, selectAdapter } from './capabilities.js'
+export type {
+	Conversation,
+	ConversationDecideArgs,
+	ConversationDecision,
+	ConversationModel,
+	ConversationOptions,
+	ConversationReceipt,
+	ConversationRole,
+	ConversationSnapshot,
+	ConversationSnapshot as ConversationState,
+	ConversationStatus,
+	ConversationSubmitRequest,
+	ConversationToolCall,
+	ConversationToolStatus,
+	ConversationTransport,
+	FixtureScript,
+} from './conversation.js'
+export { createConversation, createFixtureTransport } from './conversation.js'
 export type { DraftSnapshot, PatchOp, TypedPatch } from './draft.js'
 export { DraftStore } from './draft.js'
 export type { AiBuiltinKind, AiEnvelope, RunTerminal, RunTerminalReason } from './envelope.js'

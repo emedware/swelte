@@ -21,6 +21,7 @@ This is a standard Swelte project: `npm run build` builds its local application 
 | specifier | file | runs in |
 |---|---|---|
 | `@swelte/ai` | `package/index.js` | browser + node (browser-safe, no `node:*`) |
+| `@swelte/ai/components` | `package/components/index.js` | browser (Svelte entry: controller + chat views) |
 | `@swelte/ai/tools` | `package/tools.js` | node only (vite plugin registration + `./build.js`) |
 | `@swelte/ai/media` | `package/media.js` | browser + node (placeholder — throws until Phase D) |
 | `@swelte/ai/openrouter` | `package/openrouter.js` | browser + node (fetch-injected) |
@@ -78,6 +79,72 @@ for await (const event of submitSession(
 
 One unchanged request shape across deterministic, OpenRouter, OpenAI and Anthropic: the server registry resolves the adapter and base URL — a client never supplies upstream endpoints or credentials. `listSessionModels` filters the registry with no upstream call; `getSessionCredits` returns `unsupported` without a request where unconfigured. Host selection, dispatch and approval callbacks wire through `AiHostCallbacks`; `AiHostLifecycle` parks waiting operations by caller + op id, serializes Stop vs decide, replays receipts once and rejects stale callbacks. Cancellation yields at most one `cancelled` terminal with no dispatch after Stop.
 
+### Conversation controller (browser-safe, headless)
+
+```ts
+import { createConversation, createFixtureTransport } from '@swelte/ai'
+
+const transport = createFixtureTransport()
+transport.scripted('hello', {
+	events: [
+		{ envelope: { runId: '', outputId: 'out-text', kind: 'text.delta', seq: 0 }, payload: { text: 'hi' } },
+		{ envelope: { runId: '', outputId: 'out-text', kind: 'terminal', seq: 1 }, payload: { reason: 'completed' } },
+	],
+})
+const chat = createConversation({ transport })
+chat.subscribe((snap) => console.log(snap.status, snap.messages.length))
+await chat.submit('hello')
+await chat.stop()
+chat.dispose()
+```
+
+Each controller runs one turn at a time. Submission enters `streaming`. End a stream with a terminal event or pause it with `approval.request`. Failures and missing terminals enter `error`. Stop settles locally before waiting for the server and ignores late replies. Dispose cancels the active run and drops subscribers.
+
+An approval enters `waiting_approval`. Supply `transport.decide` to send the exact operation, caller and arguments. During submission the call has `deciding: true`. Transport failure permits retry. A confirmed receipt is retained. If the receipt supplies a continuation, implement `transport.resume({ runId, continuation })` as an async iterable with sequence numbers continuing the same run. Denial ends the turn. For draft gaps, return authoritative text and revision from `transport.getSnapshot(runId)` or call `applySnapshot` manually when `needsSnapshot` is set.
+
+### Components (`@swelte/ai/components`, Svelte entry)
+
+```svelte
+<script lang="ts">
+	import { Chat, createConversation } from '@swelte/ai/components'
+	import type { ConversationTransport } from '@swelte/ai/components'
+
+	const transport: ConversationTransport = {
+		async *stream(req) {
+			yield { envelope: { runId: req.runId, outputId: 'out-text', kind: 'text.delta', seq: 0 }, payload: { text: `echo: ${req.prompt}` } }
+			yield { envelope: { runId: req.runId, outputId: 'out-text', kind: 'terminal', seq: 1 }, payload: { reason: 'completed' } }
+		},
+	}
+	const conversation = createConversation({ transport })
+</script>
+
+<Chat {conversation} placeholder="Say hello…" />
+```
+
+The default chat includes messages, the composer, tool calls, approvals, program source and usage. Enter sends, Shift+Enter adds a line and Escape stops a running turn. Program text is displayed literally.
+
+Replace individual views with typed snippets. This example keeps the default submission, Stop and approval controls.
+
+```svelte
+<script lang="ts">
+	import { Chat, type Conversation } from '@swelte/ai/components'
+	let { conversation }: { conversation: Conversation } = $props()
+</script>
+
+<Chat {conversation}>
+	{#snippet tool(call)}
+		<strong>{call.tool} · {call.status}</strong>
+		{#if call.result}<pre>{call.result}</pre>{/if}
+	{/snippet}
+</Chat>
+```
+
+For custom approval controls use `approval(call, decide)`. Show the exact arguments, label controls and disable them while `call.deciding` is true. Call `decide('approved')` or `decide('denied')`. A missing decision transport reports an error.
+
+Pass a `models` array to `createConversation` with unique model IDs, adapter names, display names and `supportsCredits`. The selector switches provider and model together. Supply `transport.getCredits(model)` for a displayable balance or return null. Selection clears old usage and credits and ignores late balances. Omitted costs remain unknown. Run `npm run test:components` with Chrome available (or set `CHROME_BIN`) for the installed package browser checks.
+
+Only `@swelte/ai/components` pulls `.svelte` sources — plain `import ... from '@swelte/ai'` stays Node-loadable with no Svelte compilation.
+
 ### Tools plugin (node-only, `vite.config.ts`)
 
 ```ts
@@ -97,7 +164,9 @@ Explicit `@[tool]` registration on backend V modules: `toolsPlugin` claims `tool
 src/lib/   envelope + capabilities (base) · adapters + openrouter/openai/anthropic ·
            sse framing · draft · trace · recorder · schema · boundary/media ·
            tools-types (browser-safe shared tool contract types) ·
-           session (typed transport: submit/list/credits + host lifecycle)
+           session (typed transport: submit/list/credits + host lifecycle) ·
+           conversation (headless per-conversation controller + fixture transport) ·
+           components/ (composable Svelte chat views, `@swelte/ai/components` only)
 src/plugin/  tools (node-only re-export: plugin registration + build helpers) ·
              build (node-only generator: plugin factories + manifest/bindings/dispatcher/bridge)
 src/routes/  library dogfood (local demo, never published)
