@@ -104,3 +104,59 @@ devices/recorders. `defaultMediaAdapter()` lazily uses `getUserMedia`,
 `MediaRecorder`, `URL.createObjectURL` and `Audio` inside methods only.
 
 Peer: `svelte ^5`. See `examples/media` for the standalone recorder.
+
+## Server-only V pipes (`@swelte/media/v/media_pipes.v`)
+
+Declared npm V export (target `server`); V code imports it,
+browser/TypeScript code importing it is rejected before any server
+facility is included:
+
+```v
+import npm_swelte_media.media_pipes as media
+fmt := media.audio_format('mic', 'audio/webm;codecs=opus', 48000, 1)!
+sink := media.new_file_sink(fmt, '/recordings/a.bin', 0)!
+c := media.open_connection(source, sink)! // mismatch rejects before first read
+o := c.wait() // completed | cancelled | failed + accepted/delivered + final_error
+snd := media.open_file_source('/recordings/a.bin', 0)! // finalized replay
+```
+
+- **Compatibility:** same kind/encoding/clock and audio sampleRate+channels
+  (video width+height). Anything else needs an explicit `Transform`
+  (`in_format`/`out_format`/`map`); there is no implicit resampling or codec
+  conversion. The sink receives `out_format` samples. Malformed descriptors
+  (invalid shape) are rejected at open for either endpoint. Frames keep the
+  track_id the sample carried; a sink expecting its own id re-stamps via a
+  Transform or adapter.
+- **Accepted vs final:** `Sink.write()` acknowledges acceptance;
+  `Sink.finish()` after graceful EOF reports the adapter's final outcome
+  separately (`Outcome.final_error`). `completed` means transfer *and*
+  finalization succeeded — a non-empty final error is reported as `failed`.
+  Counters: `accepted` counts post-transform acknowledged samples;
+  `delivered` counts source samples fully processed (a 1→n transform makes
+  them diverge).
+- **Cancellation/ownership:** read and write cancellation are separate
+  channels. `cancel()` closes both — blocked reads *and* writes wake.
+  `finish_graceful()` closes only the read side, so a write in flight
+  during drain runs to acceptance instead of being aborted. Terminal side
+  effects are serialized: the loop claims the outcome under lock before
+  running `finish()`/`abort()`, so a cancelled outcome never publishes a
+  recording or completes an upload, even when cancel races close.
+  Cancellation cannot interrupt a `finish()` already running — adapters
+  must bound `finish()` internally. Request-owned: subscriber disconnect
+  calls `cancel()`. Job-owned: a detaching viewer calls `detach()`
+  (recorded, observable via `is_detached()`; transfer behaviour unchanged)
+  and the job keeps running. Connections finish/abort only the sink handed
+  to them.
+- **File format (v1):** `SWM1` magic + u32 version + length-prefixed
+  descriptor, then frames (u32 payload_len, i64 seq, i64 timestamp,
+  track_id, payload), then `END1` + u32 frame count. Frames are bounded
+  (`max_frame_bytes`, default 16 MiB); replay additionally bounds total
+  size (default 512 MiB) and frame count. Writes go to a unique
+  `<final>.<pid>.<ticks>.tmp` in the same directory; graceful `finish()`
+  appends the trailer, fsyncs the file, atomically renames on the same
+  filesystem, then best-effort fsyncs the directory — committed means
+  crash-durable, not just renamed. Failure/cancel removes the tmp file —
+  a partial file is never presented as complete. Replay validates header,
+  every frame bound, trailer and count before returning the first sample
+  (`open_file_source`, or `open_file_source_bounded` for explicit limits),
+  and is single-pass: call `FileSource.reset()` for another pass.

@@ -17,13 +17,17 @@
       "svelte": "./package/state.svelte.js",
       "default": "./package/state.svelte.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./v/media_pipes.v": {
+      "default": "./v/media_pipes/media_pipes.v"
+    }
   },
   "files": [
     "README.md",
     "package",
     "LICENSE-MIT",
-    "package.json"
+    "package.json",
+    "v"
   ],
   "scripts": {
     "dev": "swelte dev",
@@ -31,7 +35,7 @@
     "check": "swelte check",
     "check:svelte": "svelte-check --compiler-warnings \"a11y:ignore\"",
     "package": "swelte package && node scripts/compile-state.mjs",
-    "test:native": "npm run package && node scripts/tarball.mjs && node tests/tarball.test.mjs",
+    "test:native": "npm run package && node scripts/tarball.mjs && node tests/tarball.test.mjs && node tests/pipes-native.mjs",
     "pretest": "npm run --silent package && tsc -p tsconfig.test.json",
     "test": "node --test --test-reporter=spec \"dist-test/**/*.test.js\"",
     "prepublishOnly": "npm run package"
@@ -71,5 +75,16 @@
     "audio",
     "capture",
     "playback"
-  ]
+  ],
+  "swelte": {
+    "v": {
+      "exports": {
+        "./media_pipes.v": {
+          "source": "./v/media_pipes",
+          "entry": "./v/media_pipes/media_pipes.v",
+          "target": "server"
+        }
+      }
+    }
+  }
 }
