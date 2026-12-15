@@ -357,10 +357,10 @@ const live = openRouterFromEnv(process.env, { model: 'x-ai/grok-4' })
 const unfit = checkOpenRouterFit({ input: ['text'], output: ['text'] }, live)
 if (unfit) throw new Error(unfit) // fail-closed before any network
 
-const adapter = routeAdapter({ input: ['text'], output: ['text'] }, [
-	new DeterministicAdapter(),
-	live,
-]) // first covering adapter wins; latency/budget filters apply`,
+const adapter = routeAdapter(
+	{ input: ['text'], output: ['text'] },
+	[new DeterministicAdapter(), live],
+) // first covering adapter wins; latency/budget filters apply`,
 	},
 	'ai-tools-plugin': {
 		lang: 'ts',
@@ -406,5 +406,166 @@ pub fn top_pages(args PageArgs) ![]PageRow { ... }
 // an approval bound to caller + tool + exact args + op id.
 @[tool('side-effect')]
 pub fn publish(args PageArgs) ![]PageRow { ... }`,
+	},
+	'ai-getting-started': {
+		lang: 'ts',
+		code: `import { DeterministicAdapter, routeAdapter } from '@swelte/ai'
+
+// No key, no network: the deterministic adapter echoes your input.
+const adapter = routeAdapter({ input: ['text'], output: ['text'] }, [new DeterministicAdapter()])
+if (!adapter) throw new Error('no adapter covers this run')
+for await (const event of adapter.run('hello', { input: ['text'], output: ['text'] })) {
+	if (event.envelope.kind === 'text.delta') console.log(event.payload) // { text: 'echo: hello' }
+	if (event.envelope.kind === 'terminal') break // { reason: 'completed' }
+}`,
+	},
+	'ai-chat-default': {
+		lang: 'svelte',
+		code: `<script lang="ts">
+	import { Chat, createConversation, createFixtureTransport } from '@swelte/ai/components'
+
+	const transport = createFixtureTransport()
+	const conversation = createConversation({ transport })
+</script>
+
+<!-- Messages + composer + tool/approval rows + usage, out of the box. -->
+<Chat {conversation} placeholder="Say hello…" />`,
+	},
+	'ai-chat-custom': {
+		lang: 'svelte',
+		code: `<script lang="ts">
+	import { Chat, type Conversation } from '@swelte/ai/components'
+	let { conversation }: { conversation: Conversation } = $props()
+</script>
+
+<Chat {conversation}>
+	{#snippet message(msg)}
+		<p data-role={msg.role}>{msg.body}</p>
+	{/snippet}
+	{#snippet approval(call, decide)}
+		<!-- Show the exact arguments; disable while call.deciding is true. -->
+		<code>{call.tool} {call.argsJson}</code>
+		<button disabled={call.deciding} onclick={() => decide('approved')}>Approve</button>
+		<button disabled={call.deciding} onclick={() => decide('denied')}>Deny</button>
+	{/snippet}
+</Chat>`,
+	},
+	'ai-chat-transport': {
+		lang: 'ts',
+		code: `import {
+	createConversation,
+	createFixtureTransport,
+	type ConversationTransport,
+} from '@swelte/ai/components'
+
+// Deterministic fixture transport — scripted replies, no provider key.
+const transport = createFixtureTransport()
+transport.scripted('hello', {
+	events: [
+		{ envelope: { runId: '', outputId: 'out-text', kind: 'text.delta', seq: 0 }, payload: { text: 'hi' } },
+		{ envelope: { runId: '', outputId: 'out-text', kind: 'terminal', seq: 1 }, payload: { reason: 'completed' } },
+	],
+})
+const conversation = createConversation({ transport })
+conversation.subscribe((snap) => console.log(snap.status, snap.messages.length))
+await conversation.submit('hello')`,
+	},
+	'ai-provider-swap': {
+		lang: 'ts',
+		code: `import { DeterministicAdapter, routeAdapter } from '@swelte/ai'
+import { openRouterFromEnv } from '@swelte/ai/openrouter' // server env only
+
+// Swap the offline adapter for a live one — same run shape, same events.
+// The key is read on the server (OPENROUTER_API_KEY); never ship it to the browser.
+const live = openRouterFromEnv(process.env, { model: 'x-ai/grok-4' })
+const adapter = routeAdapter({ input: ['text'], output: ['text'] }, [new DeterministicAdapter(), live])
+const stream = adapter?.run('hello', { input: ['text'], output: ['text'] })`,
+	},
+	'ai-streaming': {
+		lang: 'ts',
+		code: `import { createSseParser, encodeSseEvent } from '@swelte/ai'
+import type { WireEvent } from '@swelte/ai'
+
+// One envelope + payload pair per SSE message.
+const frame = encodeSseEvent(
+	{ runId: 'r1', outputId: 'out-text', kind: 'text.delta', seq: 0 },
+	{ text: 'hi' },
+)
+// Incremental parser: feed chunks, get complete WireEvents.
+const push = createSseParser((event: WireEvent) => {
+	if (event.envelope.kind === 'terminal') console.log('done', event.payload)
+})
+push(frame)`,
+	},
+	'ai-draft': {
+		lang: 'ts',
+		code: `import { DraftStore } from '@swelte/ai'
+
+const draft = new DraftStore<{ text: string }>({ text: '' })
+const ok = draft.applyPatch({ expectedRevision: 0, ops: [{ op: 'append', path: ['text'], value: 'hi' }] })
+console.log(ok, draft.current) // true, { revision: 1, value: { text: 'hi' } }
+// A revision gap returns false and flags needsSnapshot:
+//   draft.applyPatch({ expectedRevision: 7, ops: [] }) // false
+//   draft.applySnapshot({ revision: 7, value: { text: 'authoritative' } })`,
+	},
+	'ai-tracing': {
+		lang: 'ts',
+		code: `import { applyPolicy, createMemorySink, estimateCost, METADATA_ONLY } from '@swelte/ai'
+
+const sink = createMemorySink()
+sink.record({ runId: 'r1', outputId: 'out-text', seq: 0, kind: 'text.delta' })
+
+// Estimated cost (local price-table math) stays distinct from a
+// provider-reported charge — never merged, never invented as zero.
+const estimated = estimateCost({ inputTokens: 1000, outputTokens: 500 }, { currency: 'USD', inputPer1k: 0.001, outputPer1k: 0.002 })
+console.log(estimated) // { currency: 'USD', amount: 0.002, basis: 'table-estimate' }
+
+// Retention is metadata-only by default; each content class opts in.
+const kept = applyPolicy({ prompts: 'secret', expiresAt: 123 }, METADATA_ONLY)
+console.log(kept) // { expiresAt: 123 }`,
+	},
+	'ai-credits': {
+		lang: 'ts',
+		code: `import { getSessionCredits, type AiSessionConfig } from '@swelte/ai'
+
+// Server-side only: the API key stays in AiSessionConfig on the server.
+// Unconfigured models return { status: 'unsupported' } without a request.
+const cfg: AiSessionConfig = {
+	registry: [{ modelId: 'or-m', adapter: 'openrouter', displayName: 'OR', nativeTools: true, supportsCredits: true }],
+	apiKey: process.env.OPENROUTER_API_KEY ?? '',
+}
+const credits = await getSessionCredits(cfg, 'or-m')
+if (credits.status === 'ok') console.log('balance', credits.balance)`,
+	},
+	'ai-tools-decide': {
+		lang: 'ts',
+		code: `import { createConversation, createFixtureTransport } from '@swelte/ai/components'
+
+const conversation = createConversation({ transport: createFixtureTransport() })
+// Approval: waiting_approval parks the turn; decide sends the exact
+// operation back through transport.decide (caller + tool + args + op id).
+const receipt = await conversation.decide('op-1', 'approved') // or 'denied' | 'expired'
+console.log(receipt.ok, receipt.output)
+// Cancellation: stop() settles locally at once; late replies are ignored.
+await conversation.stop()`,
+	},
+	'ai-quickjs': {
+		lang: 'v',
+		code: `module main
+import agent
+import agent_eval
+
+fn main() {
+	allowed := ['backend.reports.double_it', 'backend.reports.add_ten']
+	bindings := agent_eval.agent_selected_bindings({
+		'double_it': 'backend.reports.double_it',
+		'add_ten': 'backend.reports.add_ten',
+	}, 'native')!
+	prog := 'const d = await double_it({n: 21}); return await add_ten({n: d});'
+	// Budgets: timeout_ms, mem_cap_mb, max_calls, max_result_b — all four bind.
+	summary, ok, reason := agent.agent_run_program(prog, bindings, allowed, 'ai', 2000, 16, 10, 65536)
+	assert ok, 'program failed: ' + reason
+	assert summary == '52' // 21*2 + 10 — intermediate 42 never leaves the host
+}`,
 	},
 }

@@ -15,7 +15,7 @@ export const searchIndex: SearchEntry[] = [
 	{
 		href: '/guide/lifecycle',
 		label: 'Page lifecycle',
-		group: 'Guide',
+		group: 'Core',
 		keywords:
 			'load state hydration refresh invalidation navigation middleware startup shutdown report prerender compatibility dogfood remaining',
 	},
@@ -40,85 +40,133 @@ export const searchIndex: SearchEntry[] = [
 	{
 		href: '/guide/rpc',
 		label: 'RPC & routes',
-		group: 'Guide',
+		group: 'Core',
 		keywords:
 			'rpc routes .v attributes get post rpc sse ws websocket socket rooms broadcast sub recv emit url builder native load swelteloadresult before after route groups dynamics matchers wrappers +route swelteerror isredirect handlefetch checkupdated updated',
 	},
 	{
 		href: '/guide/types',
 		label: 'Types',
-		group: 'Guide',
+		group: 'Core',
 		keywords: 'types projection codegen typescript struct args result params routeid',
 	},
 	{
 		href: '/guide/forms',
 		label: 'Forms',
-		group: 'Guide',
+		group: 'Core',
 		keywords:
 			'forms named actions ?/save actionQuery compat cancellation multipart verbs qualifiers ?q no-js 303 fail isfail deserialize enhance applyaction',
 	},
 	{
 		href: '/guide/errors',
 		label: 'Errors',
-		group: 'Guide',
+		group: 'Core',
 		keywords:
 			'errors nested boundaries inheritance groups +error wrapper fallback envelope swelterpcerror spa-first 404 shell json dispatch',
 	},
 	{
 		href: '/guide/config',
 		label: 'Config',
-		group: 'Guide',
+		group: 'Core',
 		keywords:
 			'config env svelte.config.js swelte key knobs prerender entries csr layout limits serializedheaders isr offline service worker ssr csp csrf locals cookies head options goto preloaddata preloadcode pushstate replacestate snapshot updated data-sveltekit',
 	},
 	{
 		href: '/guide/isr',
 		label: 'ISR',
-		group: 'Guide',
+		group: 'Core',
 		keywords:
 			'isr background regeneration atomic stale revalidation public cache ttl s-maxage cache-control disk html SWELTE_ISR',
 	},
 	{
 		href: '/guide/images',
 		label: 'Images',
-		group: 'Guide',
+		group: 'Core',
 		keywords:
 			'images native resize resizing webp png jpeg alpha srcset libwebp asset metadata #app/images build widths quality',
 	},
 	{
 		href: '/guide/offline',
 		label: 'Offline & outbox',
-		group: 'Guide',
+		group: 'Core',
 		keywords:
 			'offline outbox enqueueOffline flushOutbox listOutbox retryOutbox discardOutbox indexeddb background sync idempotency retry credentials failure service worker sw.js precache register auto manual cache network api sse fallback',
 	},
 	{
 		href: '/guide/ssr',
-		label: 'SSR',
-		group: 'Guide',
+		label: 'SSR · @swelte/ssr-qjs',
+		group: 'Core',
 		keywords:
 			'ssr quickjs render load cascade nested error boundaries prose markup guards await fetch props budgets render.js sidecar preview',
 	},
 	{
 		href: '/guide/cli',
 		label: 'CLI',
-		group: 'Guide',
+		group: 'Core',
 		keywords:
 			'cli dev build preview test check init export target snapshot contract format json agents migrate plus db plugin dbPlugin SWELTE_PLUGINS',
 	},
 	{
 		href: '/guide/mcp',
 		label: 'Agents',
-		group: 'Guide',
+		group: 'Agents',
 		keywords:
 			'agents mcp skills install model context protocol tools agent ide diagnostics wasm maps overview ssr svelte5 sveltekit delta routes',
 	},
 	{
-		href: '/guide/ai',
+		href: '/ai',
 		label: 'AI sessions',
-		group: 'Guide',
+		group: 'AI',
 		keywords:
-			'ai sessions adapter openrouter openai anthropic deterministic capabilities routeAdapter selectAdapter checkXFit text.delta terminal sse draft trace recorder approval side-effect tool swelte_agent',
+			'ai sessions adapter openrouter openai anthropic deterministic capabilities routeAdapter selectAdapter checkXFit text.delta terminal sse draft trace recorder approval side-effect tool swelte_agent quickjs program native mcp provider chat conversation credits cost estimate retention',
+	},
+	{
+		href: '/ai/getting-started',
+		label: 'Getting started',
+		group: 'AI',
+		keywords: 'ai getting started quickstart deterministic adapter routeAdapter text.delta terminal offline echo no key',
+	},
+	{
+		href: '/ai/providers',
+		label: 'Providers and capabilities',
+		group: 'AI',
+		keywords: 'ai providers capabilities routeAdapter selectAdapter checkXFit openrouter openai anthropic deterministic provider swap env key',
+	},
+	{
+		href: '/ai/chat',
+		label: 'Chat components',
+		group: 'AI',
+		keywords: 'ai chat components createConversation Chat Composer Messages Message ToolCall Approval ModelSelector Program Usage fixture transport snippet customized',
+	},
+	{
+		href: '/ai/streaming',
+		label: 'Streaming and structured output',
+		group: 'AI',
+		keywords: 'ai streaming structured output sse encodeSseEvent createSseParser text.delta state.patch state.snapshot.request draft patch snapshot revision transcript citation control terminal envelope',
+	},
+	{
+		href: '/ai/tools',
+		label: 'Backend tools',
+		group: 'AI',
+		keywords: 'ai backend tools tool plugin toolsPlugin selectTools named tool side-effect mcp client dispatch registration shell',
+	},
+	{
+		href: '/ai/quickjs',
+		label: 'QuickJS programs',
+		group: 'AI',
+		keywords: 'ai quickjs program agent_run_program agentPlugin native calls mcp two reads summary budget limits timeout memory calls output host authorization bindings',
+	},
+	{
+		href: '/ai/approvals',
+		label: 'Approvals',
+		group: 'AI',
+		keywords: 'ai approvals decide approved denied expired cancel stop waiting_approval side-effect exact args op id receipt fail-closed',
+	},
+	{
+		href: '/ai/tracing',
+		label: 'Tracing and costs',
+		group: 'AI',
+		keywords: 'ai tracing costs trace sink estimateCost price table provider-reported credits getSessionCredits retention METADATA_ONLY recorder usage unknown',
 	},
 	{
 		href: '/plus/jobs',

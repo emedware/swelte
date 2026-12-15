@@ -191,6 +191,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 </ul>
 
 <DocsNav
+	prev={{ href: '/ai/tracing', label: 'Tracing and costs' }}
 	next={{ href: '/plus/db', label: 'Database' }}
 	related={[{ href: '/guide/mcp', label: 'Agents' }]}
 />

@@ -81,7 +81,9 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 		],
 	},
 	{
-		title: 'Guide',
+		// One section per engine/package. Core keeps its historical /guide/*
+		// URLs; the newer packages get top-level URLs (/ai, /plus/...).
+		title: 'Core · @swelte/core',
 		links: [
 			{ href: '/guide/rpc', label: 'RPC & routes' },
 			{ href: '/guide/types', label: 'Types' },
@@ -92,14 +94,30 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 			{ href: '/guide/isr', label: 'ISR' },
 			{ href: '/guide/images', label: 'Images' },
 			{ href: '/guide/offline', label: 'Offline & outbox' },
-			{ href: '/guide/ssr', label: 'SSR' },
+			{ href: '/guide/ssr', label: 'SSR · @swelte/ssr-qjs' },
 			{ href: '/guide/cli', label: 'CLI' },
-			{ href: '/guide/mcp', label: 'Agents' },
-			{ href: '/guide/ai', label: 'AI sessions' },
 		],
 	},
 	{
-		title: 'Plus',
+		title: 'AI · @swelte/ai',
+		links: [
+			{ href: '/ai', label: 'AI sessions' },
+			{ href: '/ai/getting-started', label: 'Getting started' },
+			{ href: '/ai/providers', label: 'Providers and capabilities' },
+			{ href: '/ai/chat', label: 'Chat components' },
+			{ href: '/ai/streaming', label: 'Streaming and structured output' },
+			{ href: '/ai/tools', label: 'Backend tools' },
+			{ href: '/ai/quickjs', label: 'QuickJS programs' },
+			{ href: '/ai/approvals', label: 'Approvals' },
+			{ href: '/ai/tracing', label: 'Tracing and costs' },
+		],
+	},
+	{
+		title: 'Agents · @swelte/mcp',
+		links: [{ href: '/guide/mcp', label: 'Agents' }],
+	},
+	{
+		title: 'Plus · @swelte/plus',
 		links: [
 			{ href: '/plus/jobs', label: 'Jobs' },
 			{ href: '/plus/db', label: 'Database' },

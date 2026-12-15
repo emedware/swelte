@@ -1,6 +1,6 @@
 {
   "name": "@swelte/ai",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Swelte AI sessions \u2014 typed runs, progressive state, adapters, tools and traces over Swelte transport.",
   "type": "module",
   "main": "./package/index.js",

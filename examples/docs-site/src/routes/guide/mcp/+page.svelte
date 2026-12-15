@@ -144,6 +144,6 @@ import { codeHtml } from '#lib/snippets.gen.js'
 	<code>.agents/skills/</code>. Versioned with the packages, no manual copy step.
 </p>
 <DocsNav
-	next={{ href: '/guide/ai', label: 'AI sessions' }}
+	next={{ href: '/ai', label: 'AI sessions' }}
 	related={[{ href: '/guide/cli', label: 'CLI' }]}
 />
