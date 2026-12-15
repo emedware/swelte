@@ -14,7 +14,13 @@
 		// otherwise `types` inherited from an app config (vite/client+svelte
 		// or an empty default) hides @types/node and `node:*` imports fail
 		// with TS2307.
-		"types": ["node"]
+		"types": ["node"],
+		"paths": {
+			"#routes/*.v": ["./.swelte/types/routes/*.d.ts"],
+			"#lib/*.v": ["./.swelte/types/lib/*.d.ts"],
+			"#routes/*": ["./src/routes/*"],
+			"#lib/*": ["./src/lib/*"]
+		}
 	},
 	"include": ["tests/**/*.test.ts", "tests/**/*.spec.ts", "src/lib/*.ts"]
 }

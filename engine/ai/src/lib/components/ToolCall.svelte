@@ -30,7 +30,9 @@ const statusLabel: Record<string, string> = {
 			<span class="ai-toolcall-detail">{call.detail}</span>
 		{/if}
 		<code class="ai-toolcall-args">{call.argsJson}</code>
-		{#if call.result}<pre class="ai-toolcall-result">{call.result}</pre>{/if}
+		{#if call.result}
+			<pre class="ai-toolcall-result">{call.result}</pre>
+		{/if}
 	{/if}
 </div>
 

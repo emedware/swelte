@@ -1,7 +1,9 @@
 <script lang="ts">
 import { tick } from 'svelte'
 import { expectedBackendRevision, uiRevision } from 'virtual:shell-revision'
-import { DraftStore, RunTracker, capabilityFailure, createMemorySink } from '@swelte/ai'
+import { DraftStore, capabilityFailure, createMemorySink } from '@swelte/ai'
+import { Chat, createConversation } from '@swelte/ai/components'
+import { createShellTransport, type ShellTransportConfig } from '#lib/ai-transport.js'
 import { markToolsDoneRows, settleToolRow, upsertToolRow } from '#lib/shell.js'
 import { applyTheme, setTheme, storedTheme, type Theme } from '#lib/theme.js'
 import {
@@ -73,8 +75,37 @@ let note = $state('')
 let deciding = $state(false)
 let decisionGeneration = 0
 let termLines: TermLine[] = $state([])
+// Local chat mirror for the terminal/exec panes — the conversation
+// transcript itself now lives in the public controller (shellSnap).
 let messages: ChatMsg[] = $state([])
 let approvals: PendingApproval[] = $state([])
+// Tool rows per controller message, derived from shellSnap.tools by
+// runId (the controller keys tools by opId across runs; rows are
+// grouped under the assistant message that carried them).
+const TOOL_LABELS: Record<string, string> = {
+	'backend.shell_tools.tool_shell_query': 'Inspect the console',
+	'backend.shell_tools.tool_shell_read_output': 'Read recent terminal output',
+	'backend.shell_tools.tool_top_commands': 'Check command history',
+	'backend.shell_tools.tool_shell_exec': 'Run a console command',
+	'backend.shell_tools.tool_shell_send_input': 'Send terminal input',
+	'backend.shell_tools.tool_shell_browse': 'Read a web page',
+}
+
+function toolsForMessage(runId: string | undefined): AiToolCall[] {
+	if (!runId) return []
+	return shellSnap.tools
+		.filter((t) => t.runId === runId)
+		.map(
+			(t) =>
+				upsertToolRow([], {
+					id: t.opId,
+					// Human label, never the internal tool name (no leak).
+					label: t.detail ?? TOOL_LABELS[t.tool] ?? 'Use a console tool',
+					chip: t.status === 'pending' ? 'approval' : 'console',
+					status: t.status === 'denied' ? 'failed' : t.status === 'approved' ? 'done' : t.status,
+				})[0]!
+		)
+}
 // Per-turn terminal scope (spec §2 Stage B): checked → this chat turn
 // Parked driving call for this turn (spec §2 Stage B): the SSE stream
 // closes `waiting_approval`; the human decision resumes it via
@@ -83,7 +114,6 @@ let parkedDrive: { opId: string; tool: string; args: string; holder: string } | 
 // Every chat turn hands off `shell:driver` to the AI before the text pass,
 // so the driving tail may park `shell.exec`/`shell.send_input` for approval.
 let streaming = $state(false)
-let chatAbort: AbortController | null = null
 // Exec lifecycle: while an exec is in flight the terminal send is disabled;
 // a new command starts only once the run settles.
 let execRunning = $state(false)
@@ -100,7 +130,7 @@ let lineSeq = 0
 let seenFrames = new Set<string>()
 let traceFilter = $state('')
 let termEl: HTMLElement | null = null
-let chatEl: HTMLElement | null = null
+// chatEl retired with the hand-rolled transcript (§2.1); followChat is a no-op anchor.
 // Follow-state: auto-follow only while the reader is at the bottom
 // (Baby UI `conversation` rule — never yank a reader off earlier
 // content). Detaching surfaces a jump-to-latest button instead.
@@ -109,7 +139,121 @@ let termFollowing = $state(true)
 let dark = $state(false)
 const card = new DraftStore({ title: '', note: '' })
 const sink = createMemorySink()
-const tracker = new RunTracker()
+// Public conversation (refactor-shell-ai §2.1): createConversation owns
+// run state, dedup, tool/approval lifecycle and receipts; the shell
+// transport adapter maps the backend wire (G9/G10). The mutable config
+// object is read by the transport at submit time, so switching the
+// active AI configuration takes effect without recreating the controller.
+const transportConfig: ShellTransportConfig = {
+	adapter: 'deterministic',
+	model: 'deterministic-1',
+	temperature: undefined as number | undefined,
+	maxTokens: undefined as number | undefined,
+	system: undefined as string | undefined,
+	drive: true,
+	promptText: '',
+	onTrace: (p: Record<string, unknown>) => {
+		sink.record({
+			runId: String(p.run_id ?? ''),
+			turnId: String(p.turn_id ?? activeTurn),
+			outputId: 'out-trace',
+			seq: (shellSeq += 1),
+			kind: 'shell.trace',
+			terminal: p.event === 'turn.end' ? 'completed' : undefined,
+		})
+	},
+	onThinking: () => {
+		thinkingNow = true
+	},
+	onSubmit: (text) => {
+		const cfg = activeAiConfig(aiConfigs, activeAiId)
+		syncTransportConfig(cfg, activeTurn, text)
+		pushHistory(text)
+		pushMsg('user', text, { meta: activeTurn })
+		status = 'running'
+		note = ''
+		streaming = true
+	},
+	onSettled: (settled, error) => {
+		interrupting = false
+		// A parked hand-off is still awaiting its decision: keep
+		// `streaming` true so the gate buttons stay enabled and the
+		// composer shows Stop (decide clears it via onSettled too).
+		if (settled === 'parked') {
+			status = 'running'
+			return
+		}
+		streaming = false
+		// Stopped turns: the public composer Stop routes through the
+		// controller (stop() already ran); run the shell interrupt
+		// bookkeeping here: release lease, deny parked gate, settle
+		// mirror rows, bump the turn (late packets reject via seq).
+		if (settled === 'stopped') {
+			status = 'idle'
+			interruptLocally()
+			return
+		}
+		if (error) {
+			showError(new Error(error))
+			status = 'error'
+		} else {
+			status = 'done'
+		}
+	},
+	onParked: (meta) => {
+		if (!approvals.some((a) => a.opId === meta.opId)) {
+			approvals = [
+				...approvals,
+				{
+					opId: meta.opId,
+					cmd: describeToolArgs(meta.argsJson),
+					status: 'pending',
+					note: meta.holder ? `holder ${meta.holder}` : 'Approval required',
+				},
+			]
+		}
+		parkedDrive = { opId: meta.opId, tool: meta.tool, args: meta.argsJson, holder: meta.holder }
+	},
+}
+let shellSeq = 0
+let thinkingNow = $state(false)
+const conversation = createConversation({
+	transport: createShellTransport(transportConfig),
+	caller: 'ai',
+	// Synchronous finalization on EVERY terminal path (stream
+	// terminal, parked hand-off, stop, decide/resume endings).
+	// The transport's generator closes when the controller processes
+	// the terminal, so post-yield bookkeeping never ran — this hook
+	// is the reliable settlement path.
+	onFinish: (outcome, error) => {
+		transportConfig.onSettled?.(outcome === 'waiting_approval' ? 'parked' : outcome, error)
+	},
+})
+let shellSnap = $state(conversation.snapshot())
+$effect(() =>
+	conversation.subscribe((s) => {
+		shellSnap = s
+	})
+)
+// Queue sync (P1): the controller snapshot is the source of truth for
+// tool/approval state. Whenever a tool leaves `pending`, fold that
+// into the shell queue + parkedDrive so page state can never go stale
+// regardless of which control surface decided it.
+$effect(() => {
+	for (const t of shellSnap.tools) {
+		if (t.status === 'pending') continue
+		const item = approvals.find((a) => a.opId === t.opId)
+		if (item && item.status === 'pending') {
+			item.status = t.status === 'denied' ? 'denied' : t.status === 'failed' ? 'denied' : 'approved'
+			item.note =
+				t.status === 'denied' || t.status === 'failed'
+					? 'Denied by human'
+					: 'Executed; continuing with the tool result'
+			approvals = [...approvals]
+		}
+		if (parkedDrive?.opId === t.opId) parkedDrive = null
+	}
+})
 const nextOp = () => `op-${Date.now().toString(36)}-${(opSeq += 1)}`
 // AI configurations: adapter + model + run config, several to choose from
 // in the chat window. Client-side only (localStorage, never API keys);
@@ -276,10 +420,8 @@ function isNearBottom(el: HTMLElement | null) {
 }
 
 function followChat() {
-	if (chatFollowing)
-		tick().then(() => {
-			chatEl?.scrollTo({ top: chatEl.scrollHeight })
-		})
+	// The public Messages list owns its scroll (§2.1); mirror rows only.
+	if (chatFollowing) void tick()
 }
 
 function followTerm() {
@@ -409,309 +551,35 @@ function submitTerm() {
 	if (execRunning) return
 	void runHumanCommand(termKeys || 'help')
 }
-async function sendChat(continuation = '') {
-	const text = continuation ? 'Continuing after approved tool' : composer.trim()
-	if (!text || streaming || (!continuation && parkedDrive)) return
-	if (!continuation) composer = ''
-	autoGrow()
-	streaming = true
-	status = 'running'
-	note = ''
-	// Pin the turn now: an interrupt mid-reply must attribute this exchange
-	// to the turn it started on, not the one it settles on.
-	const turn = activeTurn
-	const controller = new AbortController()
-	chatAbort = controller
-	const cfg = activeAiConfig(aiConfigs, activeAiId)
-	if (!continuation) {
-		pushHistory(text)
-		pushMsg('user', text, { meta: turn })
-	}
-	const waitId = pushMsg('assistant', '', {
-		author: `${cfg.adapter} · ${cfg.model}`,
-		meta: turn,
-		pending: true,
-		thinking: [{ label: 'Contacting provider', status: 'active' }],
-		thinkingActive: true,
-		thinkingStarted: Date.now(),
-		tools: [],
-	})
-	let assembled = ''
-	let gotTerminal = false
-	try {
-		// Streaming POST verb: engine events (text.delta, tool.progress,
-		// approval.request … terminal) arrive incrementally over swelte_stream
-		// SSE — the bubble grows per delta instead of wait-then-all. JSON
-		// content-type would hit the RPC `fn` dispatch; urlencoded reaches
-		// the verb arm. Non-2xx (missing key, bad model) throws before any
-		// event via the verb error path.
-		const form = new URLSearchParams({
-			adapter: cfg.adapter,
-			model: cfg.model,
-			prompt: continuation
-				? text
-				: messages
-						.slice(-10)
-						.map((m) => `${m.role}: ${m.body.slice(0, 2000)}`)
-						.join('\n'),
-			temperature: String(cfg.run.temperature ?? -1),
-			max_tokens: String(cfg.run.maxTokens ?? -1),
-			system: cfg.run.system ?? '',
-			drive: '1',
-			continuation,
-		})
-		const res = await fetch('/?/ai_stream', {
-			signal: controller.signal,
-			method: 'POST',
-			headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'text/event-stream' },
-			body: form.toString(),
-		})
-		if (!res.ok || !res.body) {
-			let detail = `HTTP ${res.status}`
-			try {
-				const errBody = (await res.json()) as { error?: string }
-				if (errBody?.error) detail = errBody.error
-			} catch {
-				/* keep the status */
-			}
-			throw new Error(detail)
-		}
-		const reader = res.body.getReader()
-		const decoder = new TextDecoder()
-		let buf = ''
-		const seenSeq = new Set<number>()
-		for (;;) {
-			const { done, value } = await reader.read()
-			if (controller.signal.aborted || turn !== activeTurn) {
-				await reader.cancel()
-				return
-			}
-			buf += decoder.decode(value ?? new Uint8Array(), { stream: !done })
-			let idx: number
-			while ((idx = buf.indexOf('\n\n')) >= 0) {
-				const block = buf.slice(0, idx)
-				buf = buf.slice(idx + 2)
-				let event: string | null = null
-				const dataLines: string[] = []
-				for (const line of block.split('\n')) {
-					if (line.startsWith('event:')) event = line.slice(6).trim()
-					else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
-				}
-				if (event === null) continue
-				let parsed: {
-					envelope?: { runId?: string; outputId?: string; seq?: number }
-					payload?: {
-						text?: string
-						reason?: string
-						error?: string
-						tool?: string | { name?: string; decision?: string }
-						callId?: string
-						label?: string
-						detail?: string
-						step?: string
-						op_id?: string
-						args?: string
-						holder?: string
-					}
-				}
-				try {
-					parsed = JSON.parse(dataLines.join('\n')) as typeof parsed
-				} catch {
-					continue
-				}
-				// Drop replays: interrupt retires the turn; late arrivals with
-				// an already-seen seq never repaint.
-				const seq = parsed.envelope?.seq
-				if (seq !== undefined) {
-					if (seenSeq.has(seq)) continue
-					seenSeq.add(seq)
-				}
-				if (event === 'text.delta') {
-					const delta = parsed.payload?.text ?? ''
-					if (delta) {
-						assembled += delta
-						resolveMsg(waitId, { body: assembled, pending: true })
-						followChat()
-						verdict = ''
-					}
-				} else if (event === 'tool.progress') {
-					// P3: rows track the execution lifecycle per call. A frame
-					// with a tool name starts/updates its row `active`; the
-					// label-only `Thinking` frame is model progress, never a
-					// tool row (P0). Completion arrives via `shell.trace`
-					// below — never at turn end.
-					const p = parsed.payload ?? {}
-					const progressTool = typeof p.tool === 'string' ? p.tool : p.tool?.name
-					if (!progressTool) {
-						resolveMsg(waitId, { thinking: [{ label: p.label ?? 'Thinking', status: 'active' }] })
-						continue
-					}
-					const id = p.callId ?? progressTool ?? `tool-${seq ?? Date.now()}`
-					resolveMsg(waitId, {
-						thinking: [
-							{ label: 'Contacting provider', status: 'done' },
-							{ label: p.label ?? progressTool ?? 'Running tool', status: 'active' },
-						],
-						tools: upsertTool(waitId, {
-							id,
-							label: p.label ?? progressTool ?? 'tool call',
-							chip: 'console',
-							status: 'active',
-							detail: [],
-						}),
-					})
-					followChat()
-				} else if (event === 'shell.trace') {
-					// Execution-lifecycle channel, result-before-progress
-					// safe: tool.start creates the row when the progress
-					// frame has not arrived yet; tool.result settles the
-					// same callId. Failed arrives typed, never sniffed.
-					const p = parsed.payload as unknown as {
-						event?: string
-						call_id?: string
-						reason?: string
-						failed?: boolean
-						label?: string
-						tool?: string
-						size?: number
-					}
-					if ((p.event === 'tool.start' || p.event === 'tool.result') && p.call_id) {
-						resolveMsg(waitId, {
-							thinking: [
-								{ label: 'Contacting provider', status: 'done' },
-								{ label: p.label ?? p.tool ?? 'Running tool', status: 'active' },
-							],
-							tools: upsertTool(waitId, {
-								id: p.call_id,
-								label:
-									messages.find((m) => m.id === waitId)?.tools?.find((t) => t.id === p.call_id)
-										?.label ??
-									p.label ??
-									p.tool ??
-									'tool call',
-								chip: 'console',
-								status: 'active',
-								detail: [],
-							}),
-						})
-					}
-					if (p.event === 'tool.result' && p.call_id) {
-						resolveMsg(waitId, { tools: settleTool(waitId, p.call_id, !p.failed) })
-						followChat()
-					}
-					// `tool.reused` needs no row change: the original row is
-					// already done, and reuse creates no new row by design.
-				} else if (event === 'approval.request') {
-					// Parked driving call: mirror into the queue (clickable) + thread row.
-					const ap = parsed.payload ?? {}
-					const aname = typeof ap.tool === 'string' ? ap.tool : ap.tool?.name
-					if (
-						ap.op_id &&
-						aname &&
-						ap.args &&
-						ap.holder &&
-						!approvals.some((a) => a.opId === ap.op_id)
-					) {
-						parkedDrive = { opId: ap.op_id, tool: aname, args: ap.args, holder: ap.holder }
-						approvals = [
-							...approvals,
-							{
-								opId: ap.op_id,
-								cmd: describeToolArgs(ap.args),
-								status: 'pending',
-								note: ap.label ?? 'Approval required',
-							},
-						]
-					} else if (ap.op_id && aname && ap.args && ap.holder) {
-						parkedDrive = { opId: ap.op_id, tool: aname, args: ap.args, holder: ap.holder }
-					}
-					resolveMsg(waitId, {
-						tools: upsertTool(waitId, {
-							id: String(ap.op_id ?? ap.callId ?? 0),
-							label: ap.label ?? 'Approval requested',
-							chip: 'approval',
-							status: 'pending',
-							detail: ap.detail ? [ap.detail] : [],
-						}),
-					})
-					followChat()
-				} else if (event === 'terminal') {
-					gotTerminal = true
-					const reason = parsed.payload?.reason ?? 'completed'
-					tracker.finish(
-						reason === 'completed' || reason === 'waiting_approval' ? 'completed' : 'failed',
-						parsed.envelope?.seq ?? 0
-					)
-					resolveMsg(waitId, {
-						body: assembled,
-						pending: false,
-						thinkingActive: false,
-						tools:
-							reason === 'waiting_approval'
-								? messages.find((m) => m.id === waitId)?.tools
-								: markToolsDone(waitId, reason === 'completed'),
-					})
-					if (reason !== 'completed' && reason !== 'waiting_approval') {
-						throw new Error(parsed.payload?.error ?? `run ${reason}`)
-					}
-				}
-				await tick()
-			}
-			if (done) break
-		}
-		if (!gotTerminal) throw new Error('stream ended without terminal')
-		// Keep the shared-room echo (cross-client parity) but don't repaint
-		// from it — the bubble already holds the assembled text.
-		const echo = await chat({ msg: text })
-		card.applyPatch({
-			expectedRevision: card.current.revision,
-			ops: [{ op: 'set', path: ['title'], value: text.slice(0, 40) }],
-		})
-		sink.record({
-			runId: 'run-shell',
-			turnId: turn,
-			outputId: 'out-text',
-			seq: echo.seq,
-			kind: 'terminal',
-			terminal: 'completed',
-		})
-		verdict = capabilityFailure({ input: ['video'], output: ['text'] }, [])
-		status = 'done'
-	} catch (e) {
-		// P1: settle BOTH the message and its tool rows on abort/failure.
-		// An aborted request must leave zero `active` rows: the bubble text
-		// resolves AND every unsettled row flips failed.
-		if (controller.signal.aborted) {
-			resolveMsg(waitId, {
-				body: assembled || 'Interrupted',
-				pending: false,
-				thinkingActive: false,
-				tools: markToolsDone(waitId, false),
-			})
-			return
-		}
-		// Settle the transient bubble too — a failed turn must not hang
-		// in its dimmed state; keep partial text when the stream died mid-run.
-		resolveMsg(waitId, {
-			body: assembled || 'send failed — try again',
-			pending: false,
-			thinkingActive: false,
-			tools: markToolsDone(waitId, false),
-		})
-		showError(e)
-		status = 'error'
-	} finally {
-		if (chatAbort === controller) {
-			streaming = false
-			chatAbort = null
-		}
-	}
+function syncTransportConfig(cfg: ReturnType<typeof activeAiConfig>, turn: string, _text: string) {
+	transportConfig.adapter = cfg.adapter
+	transportConfig.model = cfg.model
+	transportConfig.temperature = cfg.run.temperature
+	transportConfig.maxTokens = cfg.run.maxTokens
+	transportConfig.system = cfg.run.system
+	// History window: the controller appends the new user message
+	// BEFORE transport.stream() runs (onSubmit fires inside it), so
+	// the snapshot already ends with `user: <text>`. Use it verbatim —
+	// appending `text` again duplicated every prompt in provider input.
+	const window = shellSnap.messages.slice(-10).map((m) => `${m.role}: ${m.body.slice(0, 2000)}`)
+	transportConfig.promptText = window.join('\n')
+	void turn
 }
 
+let interrupting = false
 function interruptLocally() {
+	if (interrupting) return
+	interrupting = true
 	decisionGeneration++
 	deciding = false
-	chatAbort?.abort()
+	// Retire the controller run (idempotent): streaming stops settle
+	// the generator; parked stops fire setOnStopped, whose onSettled
+	// re-enters here — the guard makes that a no-op.
+	void conversation.stop()
+	void shell_release({ holder: '' }).catch(() => {})
+	setTimeout(() => {
+		interrupting = false
+	}, 50)
 	// Stop press while the AI drives: release the lease (backend flips to
 	// `human`), drop any parked call, settle every active row on the live
 	// bubble (P1: zero `active` rows may survive a Stop), and bump the turn
@@ -723,17 +591,14 @@ function interruptLocally() {
 				: a
 		)
 	}
-	// P1: settle active rows on EVERY open assistant bubble of this turn —
-	// the stream catch settles the waitId bubble, but bubbles from earlier
-	// requests in the same turn (or a bubble whose request already detached)
-	// would otherwise keep `running` rows forever.
+	// P1: the controller settles its tool rows on stop(); the local
+	// mirror rows settle here so no mirror row survives either.
 	for (const m of messages) {
 		if (m.role === 'assistant' && m.meta === activeTurn) {
 			resolveMsg(m.id, { tools: markToolsDone(m.id, false) })
 		}
 	}
 	parkedDrive = null
-	tracker.endOutput('out-text')
 	sink.record({
 		runId: 'run-shell',
 		turnId: activeTurn,
@@ -748,7 +613,6 @@ function interruptLocally() {
 	pushMsg('assistant', `interrupted — continuing in ${activeTurn}; stale output rejected.`)
 	status = 'idle'
 	streaming = false
-	chatAbort = null
 }
 
 async function interrupt() {
@@ -773,25 +637,19 @@ async function decide(opId: string, allow: boolean) {
 	const item = approvals.find((a) => a.opId === opId)
 	if (!item || item.status !== 'pending' || deciding || !parkedDrive || parkedDrive.opId !== opId)
 		return
-	const parked = parkedDrive
 	const decisionTurn = activeTurn
 	const generation = ++decisionGeneration
 	deciding = true
 	try {
-		const args = { op_id: opId, holder: parked.holder, tool: parked.tool, args_json: parked.args }
-		const res = allow ? await shell_tool_resume(args) : await shell_tool_deny(args)
+		// Public controller owns the decision + continuation stream
+		// (receipt retained by opId; late acks after Stop reject inside
+		// the controller). The queue row mirrors its outcome below.
+		const receipt = await conversation.decide(opId, allow ? 'approved' : 'denied')
 		if (decisionTurn !== activeTurn || generation !== decisionGeneration) return
-		messages = messages.map((m) => ({
-			...m,
-			tools: m.tools?.map((t) =>
-				t.id === opId ? { ...t, status: allow ? ('done' as const) : ('failed' as const) } : t
-			),
-		}))
-		item.status = allow ? 'approved' : 'denied'
+		item.status = receipt.status === 'denied' ? 'denied' : 'approved'
 		item.note = allow ? 'Executed; continuing with the tool result' : 'Denied by human'
 		approvals = [...approvals]
 		parkedDrive = null
-		if (allow && res.continuation) await sendChat(res.continuation)
 	} catch (e) {
 		// Keep the operation available for a lost-ack retry; never label a failed
 		// dispatch as approved or silently execute it through the human RPC.
@@ -828,22 +686,14 @@ async function watchShell() {
 // Recent user prompts (newest first, capped) for the history picker —
 // picking one resends it verbatim.
 let promptHistory = $state<string[]>([])
-let composerEl: HTMLTextAreaElement | null = null
 
 function pushHistory(text: string) {
 	promptHistory = [text, ...promptHistory.filter((h) => h !== text)].slice(0, 20)
 }
 
-// Auto-grow the composer up to four lines, then scroll (ChatComposer rule:
-// height follows content with no easing — an eased grow lags the caret).
-function autoGrow() {
-	const el = composerEl
-	if (!el) return
-	el.style.height = 'auto'
-	const line = parseFloat(getComputedStyle(el).lineHeight || '20') || 20
-	el.style.height = `${Math.min(el.scrollHeight, line * 4)}px`
-	el.style.overflowY = el.scrollHeight > line * 4 ? 'auto' : 'hidden'
-}
+// Auto-grow lives in the public Composer (§2.1); kept as a no-op anchor
+// for the terminal/history helpers that referenced it.
+function autoGrow() {}
 
 // Enter sends (Shift+Enter breaks the line); a composing Enter (IME)
 // never submits — the chat-client convention.
@@ -854,7 +704,7 @@ function composerKeydown(e: KeyboardEvent) {
 		!(e as KeyboardEvent & { isComposing?: boolean }).isComposing
 	) {
 		e.preventDefault()
-		void sendChat()
+		void conversation.submit(composer.trim())
 	}
 }
 
@@ -1148,61 +998,61 @@ function toggleTheme(next: boolean) {
 					</div>
 				{/if}
 			</details>
-			<div
-				class="transcript"
-				bind:this={chatEl}
-				onscroll={() => (chatFollowing = isNearBottom(chatEl))}
-				role="log"
-				aria-live="polite"
-				aria-label="conversation"
-			>
-				{#if !messages.length}
-					<div class="pane-empty">
-						<p class="pane-empty-title">Start a conversation</p>
-						<p>Ask or say hello — to get started.</p>
-					</div>
+			<div class="chatwrap">
+				{#if shellSnap.status === 'streaming' ||
+					shellSnap.status === 'waiting_approval' ||
+					parkedDrive}
+					<button
+						class="sendbtn is-stop shell-stop"
+						type="button"
+						onclick={interrupt}
+						aria-label="Stop generating"
+						title="Stop"
+					>
+						<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+							<rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor" />
+						</svg>
+					</button>
 				{/if}
-				{#each messages as m (m.id)}
-					<div class={`bubble-row ${m.role} ${m.pending ? 'is-pending' : ''}`}>
-						<div class={`chat ${m.role === 'user' ? 'chat-end' : 'chat-start'}`}>
-							<div class={`chat-bubble ${m.role === 'user' ? 'chat-bubble-primary' : ''}`}>
-								{#if m.role === 'assistant'}
-									<AiAnswer
-										thinking={m.thinking ?? []}
-										thinkingActive={m.thinkingActive ?? m.pending}
-										thinkingDuration={m.thinkingStarted
-											? Math.max(0, Math.round((Date.now() - m.thinkingStarted) / 1000))
-											: 0}
-										tools={m.tools ?? []}
-										text={m.body}
-										streaming={m.pending}
-									/>
-								{:else}
-									{m.body}
-								{/if}
+				<Chat {conversation} placeholder="Prompt or tag a flavor with @">
+					{#snippet message(m: import('@swelte/ai/components').ConversationMessage)}
+						{#if m.role === 'assistant'}
+							<div class="bubble-row assistant">
+								<AiAnswer
+									thinking={m.pending && thinkingNow
+										? [{ label: 'Thinking', status: 'active' as const }]
+										: []}
+									thinkingActive={!!m.pending}
+									tools={[]}
+									text={m.body}
+									streaming={m.pending}
+									author={shellSnap.messages.find((x) => x.id === m.id)?.author}
+								/>
 							</div>
+						{:else}
+							<p>{m.body}</p>
+						{/if}
+					{/snippet}
+					{#snippet tool(call: import('@swelte/ai/components').ConversationToolCall)}
+						<div
+							class="ai-toolcall ai-toolcall-{call.status}"
+							data-op-id={call.opId}
+							data-tool-state={call.status === 'approved' ? 'done' : call.status}
+						>
+							<span>{TOOL_LABELS[call.tool] ?? 'Use a console tool'}</span>
+							<span>{call.status === 'approved' ? 'done' : call.status}</span>
 						</div>
-					</div>
-				{/each}
-			</div>
-			{#if !chatFollowing}
-				<button
-					class="btn btn-sm btn-ghost jump"
-					onclick={() => {
-						chatFollowing = true
-						followChat()
-					}}
-				>
-					↓ latest
-				</button>
-			{/if}
-			<form
-				class="composerbar"
-				onsubmit={(e) => {
-					e.preventDefault()
-					void sendChat()
-				}}
-			>
+					{/snippet}
+					{#snippet approval(call: import('@swelte/ai/components').ConversationToolCall)}
+						<!-- No buttons here: the shell queue below is the sole
+						     approval surface. Rendering nothing suppresses
+						     Chat's default Approval buttons (which bypassed
+						     page decide() bookkeeping and left the queue stale). -->
+						<span class="approval-hint"
+							>Approve in the queue below — {TOOL_LABELS[call.tool] ?? call.tool}</span
+						>
+					{/snippet}
+				</Chat>
 				{#if promptHistory.length}
 					<details class="history">
 						<summary class="history-btn" aria-label="Prompt history" title="Prompt history">
@@ -1215,8 +1065,6 @@ function toggleTheme(next: boolean) {
 										type="button"
 										onclick={() => {
 											composer = h
-											autoGrow()
-											composerEl?.focus()
 										}}
 									>
 										{h}
@@ -1226,49 +1074,7 @@ function toggleTheme(next: boolean) {
 						</ul>
 					</details>
 				{/if}
-				<textarea
-					class="composerinput"
-					bind:this={composerEl}
-					bind:value={composer}
-					oninput={autoGrow}
-					onkeydown={composerKeydown}
-					placeholder="Prompt or tag a flavor with @"
-					aria-label="chat message"
-					rows="1"
-				></textarea>
-				{#if streaming || parkedDrive}
-					<button
-						class="sendbtn is-stop"
-						type="button"
-						onclick={interrupt}
-						aria-label="Stop generating"
-						title="Stop"
-					>
-						<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-							<rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor" />
-						</svg>
-					</button>
-				{:else}
-					<button
-						class="sendbtn"
-						type="submit"
-						disabled={!composer.trim() || !!parkedDrive || deciding}
-						aria-label="Send message"
-						title="Send"
-					>
-						<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-							<path
-								d="M8 3v9M3.5 8.5 8 3.5l4.5 5"
-								fill="none"
-								stroke="currentColor"
-								stroke-width="1.8"
-								stroke-linecap="round"
-								stroke-linejoin="round"
-							/>
-						</svg>
-					</button>
-				{/if}
-			</form>
+			</div>
 			{#if approvals.length}
 				<h3 class="queue-head">
 					approvals <span class="badge badge-warning badge-sm">{pending.length} pending</span>
@@ -1295,14 +1101,14 @@ function toggleTheme(next: boolean) {
 								<div class="gate-actions">
 									<button
 										class="btn btn-sm btn-primary"
-										disabled={deciding || streaming}
+										disabled={deciding}
 										onclick={() => decide(a.opId, true)}
 									>
 										approve + run once
 									</button>
 									<button
 										class="btn btn-sm btn-ghost"
-										disabled={deciding || streaming}
+										disabled={deciding}
 										onclick={() => decide(a.opId, false)}
 									>
 										deny
@@ -1656,34 +1462,21 @@ function toggleTheme(next: boolean) {
 	display: flex;
 	gap: 0.5rem;
 }
-.transcript,
+.chatwrap {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	flex: 1;
+}
+
+.chatwrap :global(.ai-messages) {
+	overflow-y: auto;
+}
+
 .screen {
 	height: 20rem;
 	overflow: auto;
 	scroll-behavior: smooth;
-}
-.transcript {
-	display: flex;
-	flex-direction: column;
-	gap: 0.25rem;
-	padding-right: 0.25rem;
-}
-/* daisyUI chat trims bubble width on wide viewports; let turns breathe. */
-.bubble-row .chat {
-	--chat-bubble-max-width: 42rem;
-}
-/* Assistant bubbles: default daisyUI is base-300 with inherited ink —
- * unreadable on dark. Pin an explicit themed surface + ink both ways. */
-.bubble-row .chat-start .chat-bubble:not(.chat-bubble-primary) {
-	background: var(--color-base-200);
-	color: var(--color-base-content);
-	border: 1px solid var(--color-base-300);
-}
-.bubble-row .chat-end .chat-bubble-primary {
-	color: var(--color-primary-content);
-}
-.bubble-row.is-pending .chat-bubble {
-	opacity: 0.55;
 }
 @keyframes rise-in {
 	from {
@@ -1815,19 +1608,6 @@ function toggleTheme(next: boolean) {
 }
 .history li button:hover {
 	background: var(--color-base-200);
-}
-.pane-empty {
-	border: 1px dashed var(--color-base-300);
-	border-radius: var(--radius-box);
-	padding: 1.25rem;
-	opacity: 0.7;
-}
-.pane-empty-title {
-	font-weight: 600;
-	margin: 0 0 0.25rem;
-}
-.pane-empty p {
-	margin: 0;
 }
 .jump {
 	align-self: center;
@@ -2034,7 +1814,6 @@ function toggleTheme(next: boolean) {
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	.transcript,
 	.screen {
 		scroll-behavior: auto;
 	}

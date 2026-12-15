@@ -146,20 +146,24 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h2 class="text-2xl font-bold mt-8">MCP client tools</h2>
 <div class="mt-2">
-	<Code snippet={codeHtml['ai-mcp-client']} dense title="backend MCP client (stdio + Streamable HTTP)" />
+	<Code
+		snippet={codeHtml['ai-mcp-client']}
+		dense
+		title="backend MCP client (stdio + Streamable HTTP)"
+	/>
 </div>
 <p class="opacity-80 mt-2 text-sm">
 	The optional server-only <code>npm_swelte_ai.mcp_client</code> module calls tools from
-	host-configured MCP servers — local stdio processes and verified-HTTPS Streamable HTTP
-	endpoints — through the same fail-closed dispatcher as native tools. One QuickJS program
-	can chain a native read, a stdio tool and a hosted tool, returning only the final summary;
-	intermediate outputs never reach the model. Server annotations never authorize execution:
-	read-only access needs explicit host classification
-	(<code>c.classify_read_only(...)</code>), everything else needs a single-use exact approval
-	bound to caller + tool + pinned definition digest + args + op id, and a lost receipt is
-	reported <code>uncertain</code> — never automatically retried. Configuration, default policy
-	and the tested mixed example are documented in the <code>@swelte/ai</code> README
-	(<code>engine/ai/README.md</code>, “MCP client”); integration proof runs with
+	host-configured MCP servers — local stdio processes and verified-HTTPS Streamable HTTP endpoints —
+	through the same fail-closed dispatcher as native tools. One QuickJS program can chain a native
+	read, a stdio tool and a hosted tool, returning only the final summary; intermediate outputs never
+	reach the model. Server annotations never authorize execution: read-only access needs explicit
+	host classification (<code>c.classify_read_only(...)</code>), everything else needs a single-use
+	exact approval bound to caller + tool + pinned definition digest + args + op id, and a lost
+	receipt is reported <code>uncertain</code> — never automatically retried. Configuration, default
+	policy and the tested mixed example are documented in the <code>@swelte/ai</code> README (<code
+		>engine/ai/README.md</code
+	>, “MCP client”); integration proof runs with
 	<code>node engine/ai/tests/mcp-client.test.mjs</code>.
 </p>
 

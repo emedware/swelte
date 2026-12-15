@@ -63,7 +63,7 @@ npm test                  # offline unit tests
 npm run check
 npm run test:integration  # builds, then runs native fixtures and Chrome lifecycle tests
 npm run test:reload       # isolated dev/build coexistence and browser reconnect, three cycles
-npm run test:live         # opt-in paid provider requests; uses server .env key
+npm run test:live         # opt-in paid requests; requires OPENROUTER_API_KEY + SHELL_LIVE_MODEL in .env
 npm run build
 npm run preview
 ```
@@ -92,3 +92,25 @@ databases and browser profiles and do not run as part of `npm test`.
 Generated run reports go to the ignored `test-results/` directory. Reviewed,
 dated acceptance snapshots are preserved under [tests/evidence/](tests/evidence/README.md),
 outside the specification and planning trees.
+
+## refactor-shell-ai evidence (2026-12-15)
+
+Fixture results (deterministic local provider, `tests/agent.integration.mjs` +
+`tests/browser.cdp.mjs` + `tests/browser.lifecycle.mjs`):
+
+- Native cache-hit repeat: one execution, grounded forced answer, ≤2 provider
+  requests for cwd-only, ≤3 for location+contents (counted at the fixture).
+- `shell_exec` read-only normalization in native mode (observe-only turns).
+- Temperature / max_tokens reach the provider body from run config.
+- Every `exchange_start` is matched by `exchange_end` with an explicit
+  outcome (`ok|failed|timeout|cancelled`).
+- Continuation budgets span approvals (counters/deadline/read-cache in the
+  parked KV record).
+- UI: public `@swelte/ai` conversation + components (`Chat`, `Composer`,
+  message/tool/approval snippets) via `src/lib/ai-transport.ts`; the same
+  browser build handles OpenRouter, OpenAI Responses and Anthropic wire
+  fixtures. Receipt-to-paint measured 13–16 ms in the lifecycle run.
+- `npm run test:integration` and `npm run test:reload`: pass (3 reload cycles).
+
+Live evidence remains OpenRouter / `openai/gpt-4o-mini` only (see above);
+OpenAI Responses and Anthropic are fixture-certified, not live-certified.

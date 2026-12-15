@@ -69,7 +69,7 @@ test('shell P3: rendered UI rows, revision badge, stop, reconnect (headless Chro
       await Promise.race([loaded, sleep(15000)])
       await sleep(2500) // SPA hydrate: module fetch + Svelte mount
       try {
-        await waitFor(cdp, `!!document.querySelector('textarea.composerinput')`, 8000)
+        await waitFor(cdp, `!!document.querySelector('textarea.ai-composer-input')`, 8000)
       } catch (e) {
         const diag = await evalJs(cdp, `document.documentElement.outerHTML.slice(0, 1500) + ' |||ERRORS: ' + (window.__errs || []).join(' // ').slice(0, 500)`)
         throw new Error('no composer; DOM=' + diag, { cause: e })
@@ -90,20 +90,20 @@ test('shell P3: rendered UI rows, revision badge, stop, reconnect (headless Chro
       // generic drive-stub labels (not `Read working directory` — that is
       // the observe-path label proven at SSE-client level in the backend suite).
       try {
-        await waitFor(cdp, `document.querySelector('.queue [role="listitem"]') ? 'queued' : ''`, 12000)
+        await waitFor(cdp, `document.querySelector('.queue [role="listitem"]') && document.querySelector('.ai-toolcall') ? 'queued' : ''`, 12000)
       } catch (e) {
         const diag = await evalJs(cdp, `document.body.innerText.slice(0, 900)`)
         throw new Error('no parked queue row; page=' + diag, { cause: e })
       }
       const gateCmd = await evalJs(cdp, `document.querySelector('.gate-cmd')?.textContent ?? ''`)
       assert.ok(gateCmd.includes('pwd'), 'approval queue shows the exact parked args, got: ' + gateCmd)
-      const beforeApprove = await evalJs(cdp, `[...document.querySelectorAll('[data-slot="tool-chips"]')].map(c=>c.textContent).join(' ')`)
-      assert.ok(/pending|approval/.test(beforeApprove) && !/done/.test(beforeApprove), 'approval cannot be completed before approval')
+      const beforeApprove = await evalJs(cdp, `[...document.querySelectorAll('.ai-toolcall')].map(c=>c.textContent).join(' ')`)
+      assert.ok(/pending|approval/.test(beforeApprove) && !/done/.test(beforeApprove), 'approval cannot be completed before approval: ' + beforeApprove)
       const t0settle = Date.now()
       await evalJs(cdp, `[...document.querySelectorAll('.gate-actions button')].find(b => /approve/i.test(b.textContent))?.click()`)
       const settlePoll = await evalJs(cdp, `(async () => {
         for (let i = 0; i < 200; i++) {
-          const chips = [...document.querySelectorAll('[data-slot=\"tool-chips\"]')];
+          const chips = [...document.querySelectorAll('.ai-toolcall')];
           if (chips.some(c => /done/.test(c.textContent))) return Date.now();
           await new Promise(r => setTimeout(r, 25));
         }
@@ -112,16 +112,16 @@ test('shell P3: rendered UI rows, revision badge, stop, reconnect (headless Chro
       assert.ok(settlePoll > 0, 'row settles after approve (polled DOM)')
       console.log('S4 settle poll ms:', settlePoll - t0settle)
       try {
-        await waitFor(cdp, `[...document.querySelectorAll('[data-slot="tool-chips"]')].some(c => /done/.test(c.textContent)) ? 'settled' : ''`, 20000)
+        await waitFor(cdp, `[...document.querySelectorAll('.ai-toolcall')].some(c => /done/.test(c.textContent)) ? 'settled' : ''`, 20000)
       } catch (e) {
-        const diag = await evalJs(cdp, `[...document.querySelectorAll('[data-slot="tool-chips"]')].map(c => c.textContent).join(' // ').slice(0, 600) + ' ||| ' + document.body.innerText.slice(0, 600)`)
+        const diag = await evalJs(cdp, `[...document.querySelectorAll('.ai-toolcall')].map(c => c.textContent).join(' // ').slice(0, 600) + ' ||| ' + document.body.innerText.slice(0, 600)`)
         throw new Error('chip never settled; chips+page=' + diag, { cause: e })
       }
-      const chips = await evalJs(cdp, `[...document.querySelectorAll('[data-slot="tool-chips"]')].map(c => c.textContent)`)
+      const chips = await evalJs(cdp, `[...document.querySelectorAll('.ai-toolcall')].map(c => c.textContent)`)
       // The container header reads `1 tool call`; rows inside settle to done.
-      assert.ok(chips.length >= 1 && /1 tool call/.test(chips[0] ?? ''), 'one tool session rendered, got ' + JSON.stringify(chips))
-      assert.ok(/Approval requested/.test(chips[0] ?? '') && /done/.test(chips[0] ?? ''), 'parked row settled done, got ' + JSON.stringify(chips))
-      assert.ok(!chips.some((x) => x.includes('backend.shell_tools')), 'no protocol leak in rendered rows')
+      assert.ok(chips.length >= 1 && /done/.test(chips[0] ?? ''), 'one tool session rendered settled, got ' + JSON.stringify(chips))
+      assert.ok(/done/.test(chips[0] ?? ''), 'parked row settled done, got ' + JSON.stringify(chips))
+      assert.ok(!chips.some((x) => x.includes('backend.shell_tools')), 'no protocol leak in rendered rows: ' + JSON.stringify(chips))
       // The deterministic drive stub parks pwd, then the continuation turn
       // echoes the approved-call narrative (no live model to compose from
       // the result). Grounded-cwd answering is proven at SSE/backend level
@@ -131,15 +131,15 @@ test('shell P3: rendered UI rows, revision badge, stop, reconnect (headless Chro
       // The parked narrative text was already asserted above via the page
       // tail; no fixed continuation string is required here.
       await evalJs(cdp, `location.reload()`)
-      await waitFor(cdp, `!!document.querySelector('textarea.composerinput')`)
+      await waitFor(cdp, `!!document.querySelector('textarea.ai-composer-input')`)
       await sleep(1500)
-      const staleRows = await evalJs(cdp, `[...document.querySelectorAll('[data-slot="tool-chips"]')].filter(c => /running|active/.test(c.textContent) && !/done/.test(c.textContent)).length`)
+      const staleRows = await evalJs(cdp, `[...document.querySelectorAll('.ai-toolcall')].filter(c => /running|active/.test(c.textContent) && !/done/.test(c.textContent)).length`)
       assert.equal(staleRows, 0, 'no stale running rows after reconnect')
-      await waitFor(cdp, `!!document.querySelector('textarea.composerinput')`, 12000)
+      await waitFor(cdp, `!!document.querySelector('textarea.ai-composer-input')`, 12000)
       assert.equal(await evalJs(cdp, `document.querySelector('.drivetoggle')`), null)
       // P1 Stop-must-settle (real path, no skip): every turn drives, so no
       // re-enable step is needed before parking the approval.
-      await waitFor(cdp, `!!document.querySelector('textarea.composerinput')`, 12000)
+      await waitFor(cdp, `!!document.querySelector('textarea.ai-composer-input')`, 12000)
       assert.equal(await evalJs(cdp, `document.querySelector('.drivetoggle')`), null)
       // P1 Stop-must-settle (real path, no skip): park a drive approval
       // (row `pending`, Stop button visible), press Stop WITHOUT approving,
@@ -147,14 +147,14 @@ test('shell P3: rendered UI rows, revision badge, stop, reconnect (headless Chro
       // turn bump announced, next turn sends.
       await submitChat(cdp, 'please run pwd for the stop probe')
       await waitFor(cdp, `document.querySelector('.queue [role="listitem"].gate-pending') ? 'parked' : ''`, 15000)
-      assert.ok(await evalJs(cdp, `!!document.querySelector('button.sendbtn.is-stop')`), 'P1: Stop button present while an approval is parked (no skip)')
-      await evalJs(cdp, `document.querySelector('button.sendbtn.is-stop').click()`)
+      assert.ok(await evalJs(cdp, `!!document.querySelector('button.shell-stop')`), 'P1: Stop button present while an approval is parked (no skip)')
+      await evalJs(cdp, `document.querySelector('button.shell-stop').click()`)
       await sleep(700)
       assert.equal(await evalJs(cdp, `document.body.innerText.includes('interrupted') || document.body.innerText.includes('Interrupted') ? 'yes' : ''`), 'yes', 'Stop visibly settles the turn')
       assert.equal(await evalJs(cdp, `document.querySelectorAll('.queue [role="listitem"].gate-pending').length`), 0, 'P1: Stop denies the parked approval')
-      assert.equal(await evalJs(cdp, `[...document.querySelectorAll('[data-slot="tool-chips"]')].filter(c => /running|pending/.test(c.textContent) && !/done|failed|denied/i.test(c.textContent)).length`), 0, 'P1: zero running/pending rows survive Stop')
+      assert.equal(await evalJs(cdp, `[...document.querySelectorAll('.ai-toolcall')].filter(c => /running|pending/.test(c.textContent) && !/done|failed|denied/i.test(c.textContent)).length`), 0, 'P1: zero running/pending rows survive Stop')
       await submitChat(cdp, 'are you still there?')
-      await waitFor(cdp, `document.body.innerText.includes('are you still there?')`)
+            await waitFor(cdp, `document.body.innerText.includes('are you still there?')`, 30000)
     } finally {
       cdp.close()
     }

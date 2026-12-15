@@ -1,6 +1,11 @@
 <script lang="ts">
 import { untrack, type Snippet } from 'svelte'
-import type { Conversation, ConversationMessage, ConversationToolCall, ConversationDecision } from '../conversation.js'
+import type {
+	Conversation,
+	ConversationMessage,
+	ConversationToolCall,
+	ConversationDecision,
+} from '../conversation.js'
 import Messages from './Messages.svelte'
 import Composer from './Composer.svelte'
 import Approval from './Approval.svelte'
@@ -18,10 +23,23 @@ interface Props {
 	empty?: Snippet
 	placeholder?: string
 	disabled?: boolean
+	/** Suppress the free-standing tool/approval list (host renders its own). */
+	hideTools?: boolean
 	class?: string
 }
 
-let { conversation, message, tool, approval, program, empty, placeholder, disabled = false, class: classProp }: Props = $props()
+let {
+	conversation,
+	message,
+	tool,
+	approval,
+	program,
+	empty,
+	placeholder,
+	disabled = false,
+	hideTools = false,
+	class: classProp,
+}: Props = $props()
 let snap = $state.raw(untrack(() => conversation.snapshot()))
 let busy = $derived(snap.status === 'streaming' || snap.status === 'waiting_approval')
 let actionError = $state('')
@@ -29,7 +47,9 @@ let actionError = $state('')
 $effect(() => {
 	const controller = conversation
 	snap = controller.snapshot()
-	return controller.subscribe(value => { snap = value })
+	return controller.subscribe((value) => {
+		snap = value
+	})
 })
 
 async function perform(action: Promise<unknown>) {
@@ -38,7 +58,12 @@ async function perform(action: Promise<unknown>) {
 	try {
 		await action
 	} catch (e) {
-		if (conversation === controller && !controller.error && controller.status !== 'idle' && controller.status !== 'stopped') {
+		if (
+			conversation === controller &&
+			!controller.error &&
+			controller.status !== 'idle' &&
+			controller.status !== 'stopped'
+		) {
 			actionError = e instanceof Error ? e.message : String(e)
 		}
 	}
@@ -47,8 +72,12 @@ async function perform(action: Promise<unknown>) {
 
 <section class={['ai-chat', classProp]} aria-label="AI chat" data-testid="ai-chat">
 	{#if snap.models.length}
-		<ModelSelector models={snap.models} selected={snap.selectedModel} disabled={disabled || busy}
-			onSelect={id => conversation.selectModel(id)} />
+		<ModelSelector
+			models={snap.models}
+			selected={snap.selectedModel}
+			disabled={disabled || busy}
+			onSelect={(id) => conversation.selectModel(id)}
+		/>
 	{/if}
 	{#if snap.credits !== null}
 		<span class="ai-credits">Credits {snap.credits}</span>
@@ -61,30 +90,38 @@ async function perform(action: Promise<unknown>) {
 			<Program source={snap.program} />
 		{/if}
 	{/if}
-	{#each snap.tools as call (call.opId)}
-		{#if tool}
-			{@render tool(call)}
-		{:else}
-			<ToolCall {call} />
-		{/if}
-		{#if call.status === 'pending'}
-			{@const decide = (d: ConversationDecision) => { void perform(conversation.decide(call.opId, d)) }}
-			{#if approval}
-				{@render approval(call, decide)}
+	{#if !hideTools}
+		{#each snap.tools as call (call.opId)}
+			{#if tool}
+				{@render tool(call)}
 			{:else}
-				<Approval {call} deciding={disabled || call.deciding} onDecide={decide} />
+				<ToolCall {call} />
 			{/if}
-		{/if}
-	{/each}
+			{#if call.status === 'pending'}
+				{@const decide = (d: ConversationDecision) => {
+					void perform(conversation.decide(call.opId, d))
+				}}
+				{#if approval}
+					{@render approval(call, decide)}
+				{:else}
+					<Approval {call} deciding={disabled || call.deciding} onDecide={decide} />
+				{/if}
+			{/if}
+		{/each}
+	{/if}
 	{#if snap.usage || snap.estimatedCost}
 		<Usage usage={snap.usage} estimatedCost={snap.estimatedCost} />
 	{/if}
 	{#if snap.error || actionError}
 		<p role="alert">{snap.error || actionError}</p>
 	{/if}
-	<Composer placeholder={placeholder ?? 'Message…'} {disabled} streaming={busy}
-		onSubmit={text => perform(conversation.submit(text))}
-		onStop={() => perform(conversation.stop())} />
+	<Composer
+		placeholder={placeholder ?? 'Message…'}
+		{disabled}
+		streaming={busy}
+		onSubmit={(text) => perform(conversation.submit(text))}
+		onStop={() => perform(conversation.stop())}
+	/>
 </section>
 
 <style>

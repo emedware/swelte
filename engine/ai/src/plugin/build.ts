@@ -668,7 +668,9 @@ export function mcpClientModuleDir(fromUrl: string = import.meta.url): string {
 	const pkgFile = createRequire(fromUrl).resolve('@swelte/ai/package.json')
 	const dir = join(dirname(pkgFile), 'v', 'mcp_client')
 	if (!existsSync(join(dir, 'mcp_client.v'))) {
-		throw new Error(`[swelte:ai] AI-owned MCP client module not found at ${dir} — install @swelte/ai for agent MCP dispatch`)
+		throw new Error(
+			`[swelte:ai] AI-owned MCP client module not found at ${dir} — install @swelte/ai for agent MCP dispatch`
+		)
 	}
 	return dir
 }
@@ -1061,7 +1063,10 @@ export function createAgentPlugin(opts?: { timeoutMs?: number; memoryMB?: number
 	return defineSweltePlugin({
 		name: AGENT_PLUGIN_NAME,
 		attrs: [],
-		includes: () => [{ module: 'agent_eval', absDir: agentQjsModuleDir() }, { module: 'mcp_client', absDir: mcpClientModuleDir() }],
+		includes: () => [
+			{ module: 'agent_eval', absDir: agentQjsModuleDir() },
+			{ module: 'mcp_client', absDir: mcpClientModuleDir() },
+		],
 		generate: (ctx) => {
 			// Root recovery: plugin ctx carries the outDir OPTION (`.swelte`,
 			// relative), not the Vite root. Resolve the gen dir against the

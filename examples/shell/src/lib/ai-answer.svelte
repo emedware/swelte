@@ -58,7 +58,7 @@ let {
 function toolSteps(calls: AiToolCall[]): ToolStep[] {
 	return calls.map((c) => ({
 		id: c.id,
-		status: c.status,
+		status: c.status === 'active' ? 'active' : c.status === 'pending' ? 'pending' : c.status,
 		label: c.label,
 		chip:
 			c.status === 'done'

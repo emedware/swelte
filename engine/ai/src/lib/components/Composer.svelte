@@ -98,7 +98,10 @@ $effect(() => {
 		<button
 			type="button"
 			class="ai-composer-stop"
-			onclick={() => { el?.focus(); void onStop?.() }}
+			onclick={() => {
+				el?.focus()
+				void onStop?.()
+			}}
 			aria-label={stopLabel}
 		>
 			{stopLabel}

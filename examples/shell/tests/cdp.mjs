@@ -52,16 +52,15 @@ async function waitFor(cdp, expr, timeoutMs = 20000) {
 
 async function submitChat(cdp, text) {
   return evalJs(cdp, `(async () => {
-    const ta = document.querySelector('textarea.composerinput');
+    const ta = document.querySelector('textarea.ai-composer-input');
     if (!ta) return 'no-composer';
     ta.focus();
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
     setter.call(ta, ${JSON.stringify(text)});
     // Svelte 5 bind:value listens for input; the native setter alone does not notify.
     ta.dispatchEvent(new Event('input', { bubbles: true }));
-    ta.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
-    await new Promise(r => setTimeout(r, 500));
-    const btn = document.querySelector('form.composerbar button.sendbtn:not(.is-stop)');
+    await new Promise(r => setTimeout(r, 200));
+    const btn = document.querySelector('form.ai-composer button.ai-composer-send');
     if (!btn || btn.disabled) return 'btn-disabled:' + (ta.value ?? '');
     btn.click();
     return 'sent:' + ta.value;
@@ -85,7 +84,7 @@ export async function openHeadless(url, profile, source='') {
  await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Log.enable');await cdp.send('Network.enable')
  if(source)await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source})
  await cdp.send('Page.navigate',{url});await cdp.send('Page.bringToFront')
- try { await waitFor(cdp,`!!document.querySelector('textarea.composerinput')`) } catch(e) {
+ try { await waitFor(cdp,`!!document.querySelector('textarea.ai-composer-input')`) } catch(e) {
   const body=await evalJs(cdp,`document.documentElement.outerHTML.slice(0,3500)`);chrome.kill('SIGTERM');throw new Error('UI startup: '+body+'\nErrors: '+JSON.stringify(errors),{cause:e})
  }
  return {cdp,port,close:async()=>{cdp.close();chrome.kill('SIGTERM');await sleep(200);if(chrome.exitCode===null)chrome.kill('SIGKILL')}}

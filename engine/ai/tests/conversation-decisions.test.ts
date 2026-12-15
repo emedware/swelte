@@ -185,6 +185,37 @@ it('late decisions and delayed Stop cannot mutate the next turn', async () => {
 	assert.equal(c.receipts.size, 0)
 })
 
+it('onFinish fires synchronously on terminal, parked, resume and stop paths', async () => {
+	const outcomes: string[] = []
+	const c = createConversation({
+		transport: {
+			async *stream({ runId }) {
+				yield ev(runId, 'tool.progress', 0, { callId: 't1', tool: { name: 'read' }, label: 'Read' })
+				yield ev(runId, 'tool.progress', 1, { callId: 't1', tool: { name: 'read' }, settled: true })
+				yield ev(runId, 'approval.request', 2, { op_id: 'op-f', tool: 'write', args: '{}', holder: 'ai' })
+				yield ev(runId, 'terminal', 3, { reason: 'waiting_approval' })
+			},
+			async decide() { return { ok: true, output: 'done', status: 'approved', continuation: 'op-f-result' } },
+			async *resume({ runId }) {
+				yield ev(runId, 'text.delta', 4, { text: 'after' })
+				yield ev(runId, 'terminal', 5, { reason: 'completed' })
+			},
+			async stop() {},
+		},
+		onFinish: (outcome) => { outcomes.push(outcome) },
+	})
+	await c.submit('go')
+	// Parked hand-off finalized synchronously (stream already ended).
+	assert.deepEqual(outcomes, ['waiting_approval'])
+	// Receipt-time settlement: row flipped done before turn end.
+	assert.equal(c.tools.find((x) => x.opId === 't1')?.status, 'done')
+	await c.decide('op-f', 'approved')
+	// Resume terminal finalized through the same hook.
+	assert.deepEqual(outcomes, ['waiting_approval', 'completed'])
+	assert.equal(c.status, 'idle')
+	c.dispose()
+})
+
 it('a failed decision receipt cannot mark a tool approved or resume it', async () => {
 	const c = createConversation({ transport: {
 		async *stream({ runId }) {

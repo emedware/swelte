@@ -242,6 +242,19 @@ fn (mut r Run) add_results() {
 }
 
 fn (mut r Run) remember(s Stream) ! {
+	// DG-3: native identification is reported from the parsed provider
+	// calls here (real exchange data), never synthesized by hosts.
+	for _, c in s.calls {
+		if t := r.selected[c.alias] {
+			r.service.host.lifecycle(AiLifecycleEvent{
+				kind:          'tool_native'
+				run_id:        r.req.run_id
+				provider_call: c.id
+				tool:          t.name
+				args_hash:     ai_session_args_hash(t.name + '|' + c.args)
+			})
+		}
+	}
 	mut items := []string{}
 	mut ids := map[string]bool{}
 	for _, c in s.calls {
@@ -365,7 +378,24 @@ fn read_stream(initial http.Request, packets chan Packet, quit chan bool) {
 	}
 }
 
-fn (mut r Run) exchange() ! {
+// Emit the exchange_end matching the last exchange_start exactly once.
+// `outcome`: ok (stream completed), failed (HTTP error, malformed or
+// premature stream), timeout, cancelled (Stop). Cleanup runs on every
+// exit path so no start is left unmatched (DG-3).
+fn (mut r Run) exchange_end(outcome string) {
+	if r.exchange_closed {
+		return
+	}
+	r.exchange_closed = true
+	r.service.host.lifecycle(AiLifecycleEvent{
+		kind:           'exchange_end'
+		run_id:         r.req.run_id
+		response_bytes: r.exchange_bytes
+		outcome:        outcome
+	})
+}
+
+fn (mut r Run) exchange_inner() !string {
 	r.add_results()
 	path := match r.req.adapter {
 		'openrouter' { '/chat/completions' }
@@ -379,19 +409,33 @@ fn (mut r Run) exchange() ! {
 	quit := chan bool{}
 	defer { quit.close() }
 	if r.stopped() { return error('cancelled') }
+	// DG-3: exchange boundary. `stream.done` flips mid-parse (finish
+	// reason / message_stop), so receivers track their own completion.
+	r.exchange_bytes = 0
+	r.exchange_closed = false
+	r.service.host.lifecycle(AiLifecycleEvent{
+		kind:   'exchange_start'
+		run_id: r.req.run_id
+	})
+	// The lifecycle hook may stop the run (shell request cap, deadline,
+	// interrupt epoch). Re-check before any network activity so a cap
+	// hit inside exchange_start never spawns the provider request.
+	if r.stopped() { return error('cancelled') }
 	spawn read_stream(req, packets, quit)
 	deadline := time.now().add(r.service.limits.timeout)
 	mut stream := Stream{}
 	mut buffer := ''
 	mut data := []string{}
 	for {
-		if r.stopped() || time.now() >= deadline { return error('interrupted') }
+		if r.stopped() { return error('cancelled') }
+		if time.now() >= deadline { return error('timeout') }
 		select {
 			packet := <-packets {
 				if packet.failed { return error('upstream failure') }
 				if packet.end {
 					break
 				}
+				r.exchange_bytes += packet.bytes.len
 				buffer += packet.bytes
 				for buffer.contains('\n') {
 					line := buffer.all_before('\n').trim_right('\r')
@@ -413,9 +457,30 @@ fn (mut r Run) exchange() ! {
 		}
 	}
 	if !stream.done || data.len != 0 || buffer.trim_space() != '' { return error('premature EOF') }
+	r.exchange_end('ok')
 	if stream.input > 0 || stream.output > 0 {
 		r.event('control', '{"usage":{"inputTokens":' + stream.input.str() + ',"outputTokens":' +
 			stream.output.str() + '}}')
 	}
 	r.remember(stream)!
+	return 'ok'
+}
+
+// Exchange wrapper (DG-3): exactly one exchange_end per exchange_start
+// on every exit — success, upstream/malformed failure, timeout, Stop.
+// The outcome is the inner error's classification (cancelled/timeout),
+// otherwise 'failed'; a clean inner return is 'ok' (already emitted).
+fn (mut r Run) exchange() ! {
+	outcome := r.exchange_inner() or {
+		msg := err.msg()
+		r.exchange_end(if r.stopped() || msg == 'cancelled' {
+			'cancelled'
+		} else if msg == 'timeout' {
+			'timeout'
+		} else {
+			'failed'
+		})
+		return error(msg)
+	}
+	_ = outcome
 }

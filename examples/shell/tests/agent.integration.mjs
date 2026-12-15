@@ -17,11 +17,36 @@ test('compiled console: tools, approval, continuation, replay, denial and preemp
   let body = ''; for await (const chunk of req) body += chunk
   requests.push(JSON.parse(body))
   const text = typeof reply === 'function' ? reply(requests.at(-1)) : reply
-  res.setHeader('content-type', 'application/json')
-  // Native-shaped fixtures return wire-accurate bodies verbatim; text
-  // fixtures return the legacy content wrapper.
-  if (typeof text === 'string') res.end(JSON.stringify(req.url === '/responses' ? { output: [{ content: [{ text }] }] } : req.url === '/v1/messages' ? { content: [{ text }] } : { choices: [{ message: { content: text } }] }, null, 2))
-  else res.end(JSON.stringify(text))
+  // refactor-shell-ai: provider HTTP is owned by @swelte/ai's ai_session
+  // module, which streams (stream:true). Fixtures must return SSE events
+  // in each wire's streaming dialect; scenarios/replies are unchanged.
+  res.setHeader('content-type', 'text/event-stream')
+  const done = d => `data: ${JSON.stringify(d)}\n\n`
+  if (typeof text === 'string') {
+    if (req.url === '/responses') res.end(done({ type: 'response.output_text.delta', delta: JSON.stringify(text) }) + done({ type: 'response.completed', response: { usage: { input_tokens: 1, output_tokens: 1 } } }))
+    else if (req.url.endsWith('/messages')) res.end(done({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }) + done({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1 } }) + done({ type: 'message_stop' }))
+    else res.end(done({ choices: [{ delta: { content: text }, finish_reason: '' }] }) + done({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }))
+  } else if (req.url === '/responses') {
+    const item = text.output?.find(i => i.type === 'function_call')
+    if (item) res.end(done({ type: 'response.output_item.done', output_index: 0, item }) + done({ type: 'response.completed', response: { usage: { input_tokens: 1, output_tokens: 1 } } }))
+    else {
+      const t = text.output?.[0]?.content?.[0]?.text ?? ''
+      res.end(done({ type: 'response.output_text.delta', delta: JSON.stringify(t) }) + done({ type: 'response.completed', response: { usage: { input_tokens: 1, output_tokens: 1 } } }))
+    }
+  } else if (req.url.endsWith('/messages')) {
+    const block = (text.content ?? []).find(b => b.type === 'tool_use')
+    if (block) res.end(done({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} } }) + done({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } }) + done({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { input_tokens: 1, output_tokens: 1 } }) + done({ type: 'message_stop' }))
+    else {
+      const t = (text.content ?? []).find(b => b.type === 'text')?.text ?? ''
+      res.end(done({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } }) + done({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1 } }) + done({ type: 'message_stop' }))
+    }
+  } else {
+    const msg = text.choices?.[0]?.message ?? {}
+    if (msg.tool_calls?.length) {
+      const tc = msg.tool_calls[0]
+      res.end(done({ choices: [{ delta: { tool_calls: [{ index: 0, id: tc.id, function: { name: tc.function.name, arguments: tc.function.arguments ?? JSON.stringify(tc.function.arguments ?? {}) } }] }, finish_reason: '' }] }) + done({ choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }))
+    } else res.end(done({ choices: [{ delta: { content: msg.content ?? '' }, finish_reason: '' }] }) + done({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }))
+  }
  })
  provider.listen(0, '127.0.0.1'); await once(provider, 'listening')
  const reserve = createServer(); reserve.listen(0, '127.0.0.1'); await once(reserve, 'listening')
@@ -434,7 +459,9 @@ test('compiled console: tools, approval, continuation, replay, denial and preemp
     assert.ok(wireNames.length > 0, adapter + ': wire tool names present')
     assert.ok(wireNames.every(n => /^[A-Za-z0-9_-]{1,64}$/.test(n)), adapter + ': wire names provider-safe, got ' + JSON.stringify(wireNames))
     if (adapter === 'anthropic') assert.ok(sentBody.includes('input_schema'), 'anthropic declares input_schema')
-    if (adapter === 'openrouter') assert.ok(sentBody.includes('tool_choice'), 'openrouter declares tool_choice')
+    // refactor-shell-ai (DG-3 amendment): ai_session owns the wire and does
+    // not send tool_choice (provider default = auto); tools[] declaration
+    // above remains the asserted contract.
     if (adapter === 'openai') assert.ok(/"type"\s*:\s*"function"/.test(sentBody) && !sentBody.includes('"function":{"name"'), 'responses uses flat function tools')
     if (phase > 1) assert.ok(sawLinkedResult, adapter + ': second request must carry the linked result message')
   }
@@ -481,7 +508,12 @@ test('compiled console: tools, approval, continuation, replay, denial and preemp
     for (const adapter of ['openrouter', 'openai', 'anthropic']) {
       reply = bogus(adapter)
       const res = await fetch(base + '/?/ai_stream', { method: 'POST', headers: { accept: 'text/event-stream' }, body: new URLSearchParams({ adapter, model: 'fixture-tool', prompt: 'pwd please', drive: '0', continuation: '' }) })
-      assert.ok((await res.text()).includes('unknown native tool alias'), adapter + ': bogus alias fails closed')
+      // refactor-shell-ai (DG-3 amendment): unknown aliases now fail inside
+      // ai_session ('unknown tool'/'invalid tool'); the shell surfaces a
+      // terminal failure and never dispatches. Assert fail-closed, not the
+      // old local alias string.
+      const bogusBody = await res.text()
+      assert.ok(bogusBody.includes('failed'), adapter + ': bogus alias fails closed: ' + bogusBody.slice(0, 200))
     }
   }
   // P1: strict OpenRouter second-request arguments encoding. After the first
@@ -508,6 +540,108 @@ test('compiled console: tools, approval, continuation, replay, denial and preemp
     const parsed = JSON.parse(JSON.parse(m[1]))
     assert.deepEqual(parsed, { cmd: 'pwd' }, 'handoff arguments decode to the executed call')
   }
+  // Review regressions (refactor-shell-ai): native cache-hit forced answer,
+  // caps enforced before network activity, native exec→query normalization,
+  // temperature/max_tokens reaching the provider, matched exchange traces.
+  {
+    const before = requests.length
+    reply = () => ({ choices: [{ message: { content: null, tool_calls: [{ id: 'call-repeat-' + requests.length, type: 'function', function: { name: qAlias, arguments: JSON.stringify({ cmd: 'pwd' }) } }] } }] })
+    const rep = await run('what is your pwd ?', false, '', 'openrouter', 'fixture-tool')
+    assert.equal(rep.at(-1).payload.reason, 'completed', 'native repeat ends completed: ' + JSON.stringify(rep.at(-1)))
+    assert.ok(rep.some(e => typeof e.payload.text === 'string' && e.payload.text.includes(dir) && e.payload.text.includes('Console result')), 'native cache hit emits grounded forced answer')
+    assert.ok(requests.length - before <= 2, 'cwd-only cap: at most 2 provider requests (got ' + (requests.length - before) + ')')
+    assert.equal(traces(rep).filter(t => t.event === 'tool.start').length, 1, 'one execution')
+    const waits = traces(rep).filter(t => t.event === 'model.wait').length
+    const resps = traces(rep).filter(t => t.event === 'model.response')
+    assert.equal(resps.length, waits, 'every exchange_start matched by exchange_end')
+    assert.ok(resps.every(t => /:ok$|:cancelled$/.test(t.reason)), 'exchange outcomes explicit: ' + JSON.stringify(resps.map(t => t.reason)))
+  }
+  {
+    // Distinct reads every round: the ≤2 cwd cap must stop BEFORE a third
+    // provider request is made (fixture request counter is the witness).
+    const before = requests.length
+    let n = 0
+    reply = () => ({ choices: [{ message: { content: null, tool_calls: [{ id: 'call-cap-' + n, type: 'function', function: { name: 'shell_read_output', arguments: JSON.stringify({ since_seq: n++, limit: 5 }) } }] } }] })
+    const capped = await run('what is your pwd ?', false, '', 'openrouter', 'fixture-tool')
+    assert.equal(capped.at(-1).payload.reason, 'failed')
+    assert.match(capped.at(-1).payload.error ?? '', /budget/)
+    assert.ok(requests.length - before <= 2, 'cap enforced before network: got ' + (requests.length - before) + ' requests')
+    const waits = traces(capped).filter(t => t.event === 'model.wait').length
+    const resps = traces(capped).filter(t => t.event === 'model.response')
+    assert.equal(resps.length, waits, 'capped exchange still emits exchange_end')
+    assert.ok(resps.some(t => t.reason.endsWith(':cancelled')), 'cap stop traced as cancelled: ' + JSON.stringify(resps.map(t => t.reason)))
+  }
+  {
+    // Location+contents cap ≤3 (was: no policy, reached 8).
+    const before = requests.length
+    let n = 0
+    reply = () => ({ choices: [{ message: { content: null, tool_calls: [{ id: 'call-both-' + n, type: 'function', function: { name: 'shell_read_output', arguments: JSON.stringify({ since_seq: 100 + n++, limit: 5 }) } }] } }] })
+    const both = await run('Where are we and what files are here?', false, '', 'openrouter', 'fixture-tool')
+    assert.equal(both.at(-1).payload.reason, 'failed')
+    assert.match(both.at(-1).payload.error ?? '', /3 model requests/)
+    assert.ok(requests.length - before <= 3, 'location+contents cap: got ' + (requests.length - before))
+  }
+  {
+    // Native G4: shell_exec("pwd") on an observe-only turn normalizes to a
+    // read — completes grounded, never parks an approval.
+    let phase = 0
+    reply = () => phase++ === 0
+      ? { choices: [{ message: { content: null, tool_calls: [{ id: 'call-exec-1', type: 'function', function: { name: 'shell_exec', arguments: JSON.stringify({ cmd: 'pwd' }) } }] } }] }
+      : { choices: [{ message: { content: `Our console is in ${dir}.` } }] }
+    const norm = await run('Where is our console?', false, '', 'openrouter', 'fixture-tool')
+    assert.equal(norm.at(-1).payload.reason, 'completed', 'native exec normalization completes: ' + JSON.stringify(norm.at(-1)))
+    assert.ok(norm.some(e => e.payload.text === `Our console is in ${dir}.`))
+    assert.ok(!norm.some(e => e.envelope.kind === 'approval.request'), 'normalized read never parks')
+    assert.ok(traces(norm).some(t => t.event === 'tool.start' && t.tool === q), 'exec normalized to query dispatch')
+  }
+  {
+    // P1 regression: shell_exec("pwd") on a DRIVING turn (drive=1, the UI
+    // default) must also normalize — never park, never 400 on approve.
+    let phase = 0
+    reply = () => phase++ === 0
+      ? { choices: [{ message: { content: null, tool_calls: [{ id: 'call-exec-drive-1', type: 'function', function: { name: 'shell_exec', arguments: JSON.stringify({ cmd: 'pwd' }) } }] } }] }
+      : { choices: [{ message: { content: `Our console is in ${dir}.` } }] }
+    const normDrive = await run('Where is our console?', true, '', 'openrouter', 'fixture-tool')
+    assert.equal(normDrive.at(-1).payload.reason, 'completed', 'driving exec normalization completes: ' + JSON.stringify(normDrive.at(-1)))
+    assert.ok(normDrive.some(e => e.payload.text === `Our console is in ${dir}.`))
+    assert.ok(!normDrive.some(e => e.envelope.kind === 'approval.request'), 'driving normalized read never parks')
+    assert.ok(traces(normDrive).some(t => t.event === 'tool.start' && t.tool === q), 'driving exec normalized to query dispatch')
+  }
+  {
+    // Guard: a NON-read exec on a driving turn must still park for
+    // approval (is_read downgrade must not swallow side effects), and
+    // approving it dispatches + continues (resume allowed-list fix).
+    reply = () => ({ choices: [{ message: { content: null, tool_calls: [{ id: 'call-exec-write-1', type: 'function', function: { name: 'shell_exec', arguments: JSON.stringify({ cmd: 'echo norm-guard' }) } }] } }] })
+    const writeParked = await run('Echo via exec', true, '', 'openrouter', 'fixture-tool')
+    const wp = parked(writeParked)
+    assert.equal(wp.tool, 'backend.shell_tools.tool_shell_exec', 'non-read exec parks as exec: ' + JSON.stringify(wp))
+    const wres = await rpc('shell_tool_resume', wp)
+    assert.equal(wres.status, 200, 'approved non-read exec dispatches: ' + JSON.stringify(wres.body))
+    assert.equal(wres.body.output, 'norm-guard')
+  }
+  {
+    // Temperature/max_tokens reach the provider body (route → AiSessionRequest).
+    reply = 'Settings check.'
+    const res = await fetch(base + '/?/ai_stream', { method: 'POST', headers: { accept: 'text/event-stream' }, body: new URLSearchParams({ adapter: 'openrouter', model: 'fixture', prompt: 'Settings check', temperature: '0.25', max_tokens: '123' }) })
+    assert.equal(res.status, 200)
+    await res.text()
+    const sent = requests.at(-1)
+    assert.equal(sent.temperature, 0.25, 'temperature reaches provider')
+    assert.equal(sent.max_tokens, 123, 'max_tokens reaches provider')
+  }
+  {
+    // P2 regression: the prompt sent to the provider must contain the
+    // user line exactly once (controller message window, no re-append).
+    reply = 'Prompt check.'
+    const promptText = 'user: unique-prompt-marker-42'
+    const res = await fetch(base + '/?/ai_stream', { method: 'POST', headers: { accept: 'text/event-stream' }, body: new URLSearchParams({ adapter: 'openrouter', model: 'fixture', prompt: promptText }) })
+    assert.equal(res.status, 200)
+    await res.text()
+    const sent = requests.at(-1)
+    const body = JSON.stringify(sent.messages ?? sent.input ?? [])
+    const occurrences = body.split('unique-prompt-marker-42').length - 1
+    assert.equal(occurrences, 1, 'user prompt appears exactly once in provider input (got ' + occurrences + '): ' + body.slice(0, 400))
+  }
   // Capability gate: a text-only model id gets a clear error before a run.
   reply = tool('shell_query', { cmd: 'pwd' })
   {
@@ -517,7 +651,10 @@ test('compiled console: tools, approval, continuation, replay, denial and preemp
     reply = () => ({ choices: [{ message: { content: '', tool_calls: [{ id: 'call-x-1', function: { name: qn, arguments: '{"cmd":"pwd"}' } }] } }] })
     const res = await fetch(base + '/?/ai_stream', { method: 'POST', headers: { accept: 'text/event-stream' }, body: new URLSearchParams({ adapter: 'openrouter', model: 'text-only-fixture', prompt: 'pwd please', drive: '0', continuation: '' }) })
     const text = await res.text()
-    assert.ok(text.includes('does not advertise native tool calls'), 'capability error must surface: ' + text.slice(0, 300))
+    // refactor-shell-ai (DG-1/DG-3): text-only models now run the bounded
+    // text fallback instead of a capability error. The native-shaped reply
+    // yields no scannable call (empty content) -> typed terminal failure.
+    assert.ok(text.includes('"reason":"failed"'), 'native-on-text-only must fail closed: ' + text.slice(0, 300))
   }
  } finally {
   proc.kill('SIGTERM'); try { await Promise.race([once(proc, 'exit'), new Promise(r => setTimeout(r, 2000))]) } catch {}; if (proc.exitCode === null) { try { proc.kill('SIGKILL') } catch {} }

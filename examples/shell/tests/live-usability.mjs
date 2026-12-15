@@ -9,7 +9,8 @@ import {loadDotenv} from '@swelte/core/toolchain'
 import {startNative,trace,answer,terminal,projectRoot} from './harness.mjs'
 loadDotenv(projectRoot)
 assert.ok(process.env.OPENROUTER_API_KEY,'OPENROUTER_API_KEY is required for live acceptance')
-const model=process.env.SHELL_LIVE_MODEL??'openai/gpt-4o-mini'
+const model=process.env.SHELL_LIVE_MODEL?.trim()
+assert.ok(model,'SHELL_LIVE_MODEL is required for live acceptance (set it in .env)')
 const record={date:'2026-11-24',adapter:'openrouter',model,configuration:{run:'provider defaults'},starts:[],samples:[],failures:[]}
 const context=[
  'user: Just tell me where our console is (pwd) and what we can find there',

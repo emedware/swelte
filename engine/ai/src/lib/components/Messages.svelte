@@ -38,13 +38,7 @@ let {
 	{:else}
 		{#each messages as m (m.id)}
 			<div class="ai-message-wrap" data-testid="ai-message" data-role={m.role} data-id={m.id}>
-				<Message message={m}>
-					{#if message}
-						{#snippet children(msg: ConversationMessage)}
-							{@render message(msg)}
-						{/snippet}
-					{/if}
-				</Message>
+				<Message message={m} children={message} />
 			</div>
 		{/each}
 	{/if}

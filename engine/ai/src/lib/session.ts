@@ -246,7 +246,7 @@ export function submitSession(
 				envelope: { runId, outputId, kind: 'terminal', seq: next() },
 				payload: { reason: 'failed', error: 'premature EOF' },
 			}
-		} catch (e) {
+		} catch {
 			if (isCancelled()) {
 				yield {
 					envelope: { runId, outputId, kind: 'terminal', seq: next() },

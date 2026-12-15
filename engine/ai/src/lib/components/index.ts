@@ -6,6 +6,7 @@ export type {
 	Conversation,
 	ConversationDecideArgs,
 	ConversationDecision,
+	ConversationMessage,
 	ConversationModel,
 	ConversationOptions,
 	ConversationReceipt,
@@ -20,6 +21,7 @@ export type {
 	FixtureScript,
 } from '../conversation.js'
 export { createConversation, createFixtureTransport } from '../conversation.js'
+export type { WireEvent } from '../sse.js'
 export { default as Approval } from './Approval.svelte'
 export { default as Chat } from './Chat.svelte'
 export { default as Composer } from './Composer.svelte'

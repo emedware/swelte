@@ -39,9 +39,41 @@ pub struct Host {
 pub:
 	authorize fn (string, string, string) bool                      = deny
 	dispatch  fn ([]string, string, string, string, string) !string = unavailable
+	// Optional per-call read classification (refactor-shell-ai G4): when
+	// it returns true for a side-effect tool call, the call is treated
+	// as a read — invoked immediately through dispatch instead of
+	// parking for approval. Hosts use this to normalize legacy
+	// proposals (e.g. shell_exec with a read-only command) to reads.
+	// Default never downgrades: side-effect tools always park.
+	is_read   fn (string, string, string) bool                      = never_read
+	// Optional lifecycle observability (DG-3, refactor-shell-ai): notified
+	// of provider exchange boundaries and native tool identification with
+	// the raw provider response byte count. Metadata only — the hook must
+	// never alter run state.
+	lifecycle fn (AiLifecycleEvent) = noop_lifecycle
 }
 
+pub struct AiLifecycleEvent {
+pub:
+	kind           string // exchange_start | exchange_end | tool_native
+	run_id         string
+	provider_call  string // tool_native only: provider call id (never identity)
+	tool           string // tool_native only: qualified tool name
+	args_hash      string // tool_native only: ai_session_args_hash(tool|args)
+	response_bytes int    // exchange_end only: raw provider bytes received
+	// exchange_end only: 'ok' | 'failed' | 'timeout' | 'cancelled'. Every
+	// exchange_start is matched by exactly one exchange_end, including
+	// HTTP failures, malformed streams, timeouts and Stop.
+	outcome        string
+}
+
+fn noop_lifecycle(_ AiLifecycleEvent) {}
+
 fn deny(_ string, _ string, _ string) bool {
+	return false
+}
+
+fn never_read(_ string, _ string, _ string) bool {
 	return false
 }
 
@@ -130,6 +162,11 @@ mut:
 	history        []string
 	calls          []Call
 	results        []string
+	// Exchange tracing (DG-3): response bytes of the in-flight exchange
+	// and whether its exchange_end already fired, so the wrapper in
+	// provider.v can emit exactly one end per start on every exit path.
+	exchange_bytes  int
+	exchange_closed bool
 }
 
 struct Receipt {
@@ -377,7 +414,7 @@ fn (mut r Run) advance() ! {
 			detail := '{"opId":' + json.encode(op.op_id) + ',"tool":' + json.encode(op.tool) +
 				',"caller":' + json.encode(op.caller) + ',"args":' + json.encode(op.args) + '}'
 			r.send(op.op_id, 'tool.progress', detail)
-			if t.side_effect {
+			if t.side_effect && !r.service.host.is_read(op.caller, op.tool, op.args) {
 				r.mu.lock()
 				if r.cancelled {
 					r.mu.unlock()
