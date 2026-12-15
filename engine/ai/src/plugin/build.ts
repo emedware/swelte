@@ -660,6 +660,19 @@ export function agentQjsModuleDir(fromUrl: string = import.meta.url): string {
 	return dir
 }
 
+/** Absolute dir of the AI-owned MCP client V module (`engine/ai/v/mcp_client/`,
+ *  `module mcp_client`). Staged into `.swelte/mcp_client/` by the agent plugin
+ *  alongside `agent_eval` so the generated bridge can import the leaf module;
+ *  apps using MCP without QuickJS import `npm_swelte_ai.mcp_client` instead. */
+export function mcpClientModuleDir(fromUrl: string = import.meta.url): string {
+	const pkgFile = createRequire(fromUrl).resolve('@swelte/ai/package.json')
+	const dir = join(dirname(pkgFile), 'v', 'mcp_client')
+	if (!existsSync(join(dir, 'mcp_client.v'))) {
+		throw new Error(`[swelte:ai] AI-owned MCP client module not found at ${dir} — install @swelte/ai for agent MCP dispatch`)
+	}
+	return dir
+}
+
 /** Resolve the installed agent glue independently of the V module layout. */
 export function agentCModuleDir(fromUrl: string = import.meta.url): string {
 	const pkgFile = createRequire(fromUrl).resolve('@swelte/ai/package.json')
@@ -703,6 +716,8 @@ module agent
 
 import agent_eval
 import tools
+import mcp_client as mcp
+import time
 
 #include "swelte_agent.h"
 #flag -I ${cDir}
@@ -710,6 +725,14 @@ ${native ? `#flag -I ${native.cDir}\n#flag ${native.lib}@START_LIBS\n` : ''}#fla
 #flag -lm -lpthread -ldl
 
 __global agent_qjs_ready bool
+__global agent_mcp_client &mcp.McpClient
+// Process-monotonic run counter. Every logical program run (including a
+// parked run resumed later) gets a fresh run id, and binding calls are
+// addressed as agent-<run>-<call>: separate scripts sharing one MCP client
+// can never collide on operation ids. Hosts pre-recording approvals use
+// agent_next_run_id(); parked hosts read agent_last_run_id() and resume
+// with agent_run_program_parked_id so approvals keep their original ids.
+__global agent_run_seq int
 
 pub fn agent_qjs_timeout_ms() int {
 	return ${timeoutMs}
@@ -739,14 +762,90 @@ pub fn agent_run_eval(source string, bindings_json string, timeout_ms int, mem_c
 	return res.result, true, ''
 }
 
+// MCP dispatch arm: bindings whose tool is a source-qualified MCP alias
+// (source_tool, pinned by mcp_client) route through the same
+// authorized dispatcher as named calls. Approval decisions are host-owned:
+// the host records them with mcp_client record_decision before running a
+// program; unapproved side effects settle as failures and never dispatch.
+fn agent_dispatch_mcp(allowed []string, name string, args_json string, caller string, op_id string) !string {
+	if agent_mcp_client == unsafe { nil } {
+		return error('mcp client not configured')
+	}
+	res := agent_mcp_client.dispatch_authorized(allowed, name, args_json, caller, op_id)
+	if res.status == .ok || res.status == .tool_error {
+		return res.output
+	}
+	return error(res.message)
+}
+
+fn agent_is_mcp_binding(name string) bool {
+	if agent_mcp_client == unsafe { nil } {
+		return false
+	}
+	return agent_mcp_client.has_alias(name)
+}
+
+pub fn agent_configure_mcp(mut client mcp.McpClient) {
+	agent_mcp_client = client
+}
+
+// Run id the NEXT fresh agent_run_program* call will use. Hosts recording
+// approvals before a run address them agent-<next_run_id>-<call>.
+pub fn agent_next_run_id() int {
+	return agent_run_seq + 1
+}
+
+// Run id of the most recent run (the parked host reads this after a parked
+// return and resumes with agent_run_program_parked_id under the same id).
+pub fn agent_last_run_id() int {
+	return agent_run_seq
+}
+
+fn agent_claim_run_id() int {
+	agent_run_seq++
+	if agent_run_seq <= 0 {
+		agent_run_seq = 1
+	}
+	return agent_run_seq
+}
+
+fn agent_op_id(run_id int, call int) string {
+	return 'agent-' + run_id.str() + '-' + call.str()
+}
+
 // Host-driven program: poll queued binding requests and dispatch each
 // through 'swelte_tool_dispatch' (same allowlist + approval gate as named
 // calls), then settle the owning promise. Only the final program value is
 // returned — intermediate tool outputs stay host-side. The generated
 // native entry (allowed, name, args, caller, op) keeps this bridge
 // never hard-codes a tool module.
+fn agent_dispatch_combined(allowed []string, name string, args_json string, caller string, op_id string) !string {
+	if agent_is_mcp_binding(name) {
+		return agent_dispatch_mcp(allowed, name, args_json, caller, op_id)
+	}
+	return tools.swelte_tool_dispatch(allowed, name, args_json, caller, op_id)
+}
+
+struct AgentCompletion {
+	call    int
+	ok      bool
+	output  string
+	reason  string
+}
+
+// MCP-bound dispatch on a goroutine: the call itself runs concurrently
+// with sibling MCP calls; only the settle happens on the owner thread.
+fn agent_dispatch_worker(allowed []string, name string, args string, caller string, op_id string, call int, completions chan AgentCompletion) {
+	res := agent_dispatch_combined(allowed, name, args, caller, op_id) or {
+		completions <- AgentCompletion{call: call, ok: false, reason: err.msg()}
+		return
+	}
+	completions <- AgentCompletion{call: call, ok: true, output: res}
+}
+
 pub fn agent_run_program(source string, bindings_json string, allowed []string, caller string, timeout_ms int, mem_cap_mb u32, max_calls int, max_result_b int) (string, bool, string) {
 	agent_qjs_ready = true
+	run_id := agent_claim_run_id()
 	budgets := agent_eval.AgentBudgets{
 		timeout_ms: timeout_ms
 		mem_cap_mb: mem_cap_mb
@@ -758,27 +857,69 @@ pub fn agent_run_program(source string, bindings_json string, allowed []string, 
 		return '', false, start_err
 	}
 	defer { agent_eval.agent_dispose(handle) }
+	// Concurrent runner: poll hands out every queued request (the C layer
+	// marks each handed out once), MCP-bound calls dispatch on goroutines
+	// (bounded in-flight), native calls dispatch inline (the generated
+	// dispatcher approval table is not thread-safe), and completions
+	// settle as they arrive — Promise.all(...) produces real parallelism.
+	completions := chan AgentCompletion{cap: 64}
+	mut in_flight := map[int]bool{}
 	mut spins := 0
 	for _ in 0 .. 100000 {
+		// Drain completed MCP dispatches (brief wait only when one is due).
+		select {
+			c := <-completions {
+				in_flight.delete(c.call)
+				if c.ok {
+					_ := agent_eval.agent_settle(handle, c.call, true, c.output)
+				} else {
+					_ := agent_eval.agent_settle(handle, c.call, false, c.reason)
+				}
+			}
+			1 * time.millisecond {}
+		}
 		p := agent_eval.agent_poll(handle)
-		if p.kind == .done {
+		if p.kind == .done && in_flight.len == 0 {
 			return p.result, true, ''
 		}
-		if p.kind == .running {
-			if p.reason != '' {
-				return '', false, p.reason
-			}
-			spins++
-			if spins > 10000 {
-				return '', false, 'budget-exhausted'
+		if p.kind == .running && p.reason != '' && in_flight.len == 0 {
+			return '', false, p.reason
+		}
+		if p.kind == .request {
+			op_id := agent_op_id(run_id, p.request.call)
+			if agent_is_mcp_binding(p.request.binding) && in_flight.len < 16 {
+				in_flight[p.request.call] = true
+				spawn agent_dispatch_worker(allowed, p.request.binding, p.request.args, caller, op_id, p.request.call, completions)
+			} else {
+				res := agent_dispatch_combined(allowed, p.request.binding, p.request.args, caller, op_id) or {
+					_ := agent_eval.agent_settle(handle, p.request.call, false, err.msg())
+					continue
+				}
+				_ := agent_eval.agent_settle(handle, p.request.call, true, res)
 			}
 			continue
 		}
-		res := tools.swelte_tool_dispatch(allowed, p.request.binding, p.request.args, caller, 'agent-' + p.request.call.str()) or {
-			_ := agent_eval.agent_settle(handle, p.request.call, false, err.msg())
+		// Running (or done with calls still in flight): wait for the next
+		// completion instead of busy-spinning; the C wall deadline still
+		// bounds the whole run via poll/settle expiry.
+		if in_flight.len > 0 {
+			select {
+				c := <-completions {
+					in_flight.delete(c.call)
+					if c.ok {
+						_ := agent_eval.agent_settle(handle, c.call, true, c.output)
+					} else {
+						_ := agent_eval.agent_settle(handle, c.call, false, c.reason)
+					}
+				}
+				20 * time.millisecond {}
+			}
 			continue
 		}
-		_ := agent_eval.agent_settle(handle, p.request.call, true, res)
+		spins++
+		if spins > 10000 {
+			return '', false, 'budget-exhausted'
+		}
 	}
 	return '', false, 'budget-exhausted'
 }
@@ -788,8 +929,20 @@ pub fn agent_run_program(source string, bindings_json string, allowed []string, 
 // the decision — the dispatcher's replay table returns the stored
 // result without re-executing, and the engine re-runs only from the
 // parked wait (no earlier tool output is replayed through JS).
+// Serial by design (parking is first-approval-wins); use
+// agent_run_program for concurrent MCP dispatch. Resume under the SAME
+// run id with agent_run_program_parked_id: read it back with
+// agent_last_run_id() after a parked return, record approvals for
+// agent-<run>-<call>, then resume — op ids (and therefore approvals and
+// replay receipts) stay stable across the park/resume boundary while
+// separate scripts still never collide.
 pub fn agent_run_program_parked(source string, bindings_json string, allowed []string, caller string, timeout_ms int, mem_cap_mb u32, max_calls int, max_result_b int) (string, bool, string, bool) {
+	return agent_run_program_parked_id(source, bindings_json, allowed, caller, timeout_ms, mem_cap_mb, max_calls, max_result_b, 0)
+}
+
+pub fn agent_run_program_parked_id(source string, bindings_json string, allowed []string, caller string, timeout_ms int, mem_cap_mb u32, max_calls int, max_result_b int, run_id_in int) (string, bool, string, bool) {
 	agent_qjs_ready = true
+	run_id := if run_id_in > 0 { run_id_in } else { agent_claim_run_id() }
 	budgets := agent_eval.AgentBudgets{
 		timeout_ms: timeout_ms
 		mem_cap_mb: mem_cap_mb
@@ -817,7 +970,7 @@ pub fn agent_run_program_parked(source string, bindings_json string, allowed []s
 			}
 			continue
 		}
-		res := tools.swelte_tool_dispatch(allowed, p.request.binding, p.request.args, caller, 'agent-' + p.request.call.str()) or {
+		res := agent_dispatch_combined(allowed, p.request.binding, p.request.args, caller, agent_op_id(run_id, p.request.call)) or {
 			if err.msg().contains('approval') {
 				return '', false, err.msg(), true
 			}
@@ -908,7 +1061,7 @@ export function createAgentPlugin(opts?: { timeoutMs?: number; memoryMB?: number
 	return defineSweltePlugin({
 		name: AGENT_PLUGIN_NAME,
 		attrs: [],
-		includes: () => [{ module: 'agent_eval', absDir: agentQjsModuleDir() }],
+		includes: () => [{ module: 'agent_eval', absDir: agentQjsModuleDir() }, { module: 'mcp_client', absDir: mcpClientModuleDir() }],
 		generate: (ctx) => {
 			// Root recovery: plugin ctx carries the outDir OPTION (`.swelte`,
 			// relative), not the Vite root. Resolve the gen dir against the

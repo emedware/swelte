@@ -336,3 +336,135 @@ idempotent and stale handles fail closed.
 - [Library packaging](../../openspec/specs/library-packaging/reference.md) — `swelte package`, `src/lib` vs `src/routes`
 - [Type projection](../../openspec/specs/type-projection/reference.md) — V → TS surface the tool projection builds on
 - [RPC](../../openspec/specs/rpc/reference.md) — `.v` imports, attributes, transport
+
+## MCP client (`@swelte/ai/v/mcp_client.v`)
+
+Optional, server-only V module for calling tools from configured MCP
+servers (local stdio processes and Streamable HTTP endpoints) alongside
+native `@[tool]` tools. Import `npm_swelte_ai.mcp_client` from V through the
+declared server-only export; no QuickJS is involved unless you also use
+`agentPlugin`. The module is protocol-only: it never reads endpoints or
+credentials from model/program input, never trusts server annotations, and
+never automatically replays an unresolved side effect.
+
+```v
+module main
+import npm_swelte_ai.mcp_client as mcp
+
+fn main() {
+    mut c := mcp.mcp_client_new()
+    // Host-configured stdio server: explicit executable + args + minimal env.
+    c.register(mcp.McpServerConfig{
+        id: 'local', command: 'node', args: ['server.mjs'],
+        env: {'MCP_TOKEN': 'from-host-config'}, timeout_ms: 5000,
+    })!
+    // Host-configured Streamable HTTP endpoint (verified HTTPS; loopback
+    // HTTP only when allow_loopback_http is set, e.g. local fixtures).
+    // Credentials are host-injected headers; redirects are refused, so they
+    // can never be forwarded cross-origin.
+    c.register(mcp.McpServerConfig{
+        id: 'remote', transport: .http, endpoint: 'https://mcp.example.com/mcp',
+        headers: {'Authorization': 'Bearer ' + host_token()},
+    })!
+    tools := c.discover('local')!          // bounded, paginated tools/list
+    c.classify_read_only('local', 'echo', true)!  // host classification only
+    sel := c.select('local', ['echo', 'write_note'])!
+    defs := mcp.mcp_client_selected_defs(sel)     // provider tool definitions
+    // Named call (read-only): no approval needed.
+    r := c.dispatch_authorized(sel.map(it.alias), 'local_echo', '{"text":"hi"}', 'alice', 'op-1')
+    // Side effect: record the exact approval first (caller, source.tool,
+    // pinned definition digest, exact args, op id). Changed args, changed
+    // definitions, dup ops and expired decisions never dispatch.
+    c.record_decision('alice', 'local', 'write_note', '{"text":"n"}', 'op-2', true)!
+    r2 := c.dispatch_authorized(sel.map(it.alias), 'local_write_note', '{"text":"n"}', 'alice', 'op-2')
+    c.close_all()
+}
+```
+
+### Configuration
+
+- **stdio**: `command` + `args` are host literals (never program input);
+  `env` is the child's *entire* environment (plus `PATH` when the command is
+  a bare name) — parent secrets are not leaked. Frames are newline-delimited
+  JSON; stderr is isolated to a bounded diagnosable tail. Shutdown terminates
+  and reaps the child.
+- **Streamable HTTP**: `endpoint` must be HTTPS (or loopback HTTP with
+  `allow_loopback_http` for fixtures/tests). `headers` carry host credentials;
+  `MCP-Protocol-Version` and `Mcp-Session-Id` follow negotiation. JSON and
+  SSE (`text/event-stream`) replies are both accepted; an expired session
+  (404) surfaces as `uncertain` for the in-flight call — never replayed —
+  and the next operation reinitializes. Call `close_all()` to send session
+  termination (`DELETE`) best-effort.
+- **Versions**: negotiates `2025-11-25`; the repository developer server's
+  `2024-11-05` is in the tested compatibility set. Anything else is rejected.
+  A missing `tools` capability is rejected before discovery.
+
+### Default policy (fail-closed)
+
+Every call goes through `dispatch_authorized`, shared by named calls and
+QuickJS programs (the agent bridge routes pinned MCP aliases there):
+
+1. The alias must resolve to a pinned (source, tool, definition digest).
+   Bare names resolve only when unambiguous; collisions fail before dispatch.
+2. The alias must be in the run's selected set.
+3. Read-only execution requires *explicit host classification*
+   (`classify_read_only`). A server `readOnlyHint` is recorded as a hint
+   only and never authorizes anything.
+4. Everything else requires a single-use exact approval bound to caller,
+   `source.tool`, pinned digest, exact argument bytes and op id
+   (`record_decision`, 5-minute TTL by default; `record_decision_ttl` overrides).
+   Denied, mismatched, expired or duplicate decisions never dispatch; a
+   side-effect op id already sent returns `uncertain` (read-only ops are not
+   remembered — re-dispatch of an idempotent classified read is safe).
+5. Only then is `tools/call` sent (side-effect ops are marked sent *before*
+   they leave the host, atomically with the approval spend), so a lost
+   receipt is `uncertain` with no automatic retry, and a late reply after
+   Stop/cancel is discarded (the request id is retired).
+
+Results are normalized identically for named and programmatic callers:
+structured content passes through, single text content becomes a JSON
+string, other content blocks are summarized without raw payloads, `isError`
+maps to `tool_error` (distinct from JSON-RPC `protocol_error`), and output
+is bounded (1 MiB default) with sanitized `source/tool/status/bytes` traces
+— no arguments, credentials or transport secrets ever enter traces.
+
+Discovery is bounded (32 pages / 512 tools by default, cursor-loop and
+duplicate-name detection, object-schema-only tools). Re-discovery replaces
+a source's pins atomically and drops read-only classifications whose
+definition digest changed.
+
+### QuickJS programs
+
+Register `agentPlugin` and call `agent.agent_configure_mcp(client)` with a
+discovered client before `agent_run_program`. Bind MCP tools with
+`agent_selected_bindings(aliases, 'mcp:<source-id>')` (or hand-built
+`{"alias":...,"tool":"<source>_<tool>","source":"mcp:<id>"}` entries);
+native bindings keep source `native`. One program can chain a native read,
+a stdio tool and an HTTP tool and return only the final summary —
+intermediate outputs stay host-side. Budgets
+(time/memory/call-count/result-size) apply across native and MCP calls.
+
+**Run-scoped operation ids.** Every logical program run claims a fresh run
+id, and its calls are addressed `agent-<run>-<call>` — separate scripts
+sharing one MCP client can never collide on op ids (read-only ops are also
+excluded from the client's sent-op memory entirely). Hosts recording
+approvals before a run use `'agent-' + agent.agent_next_run_id().str() + '-<call>'`
+with `record_decision`. The parked variant is serial by design
+(first-approval-wins); after a parked return, read `agent.agent_last_run_id()`,
+record approvals for that run's op ids, and resume with
+`agent_run_program_parked_id(..., run_id)` so ids stay stable across the
+park/resume boundary.
+
+**Concurrent execution.** `agent_run_program` drains every queued request:
+MCP-bound calls dispatch on goroutines (bounded at 16 in flight) and settle
+as they complete, so `Promise.all(...)` produces real parallelism on both
+transports (stdio correlates replies by id via a single reader goroutine;
+HTTP POSTs run concurrently). Native calls stay inline/serial — the
+generated dispatcher approval table is not thread-safe.
+
+Run `node tests/mcp-client.test.mjs` for the integration proof: real
+`@swelte/mcp` server over stdio, HTTPS JSON/SSE fixtures, session expiry,
+redirect refusal, lost/late receipts, collisions, changed definitions,
+repeated-script regression, `Promise.all` wall-clock concurrency on both
+transports, and QuickJS mixed programs with approval/denial/duplicate and
+timeout-cancellation checks on both transports.

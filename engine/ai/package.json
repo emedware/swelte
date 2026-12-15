@@ -1,7 +1,7 @@
 {
   "name": "@swelte/ai",
   "version": "0.2.1",
-  "description": "Swelte AI sessions — typed runs, progressive state, adapters, tools and traces over Swelte transport.",
+  "description": "Swelte AI sessions \u2014 typed runs, progressive state, adapters, tools and traces over Swelte transport.",
   "type": "module",
   "main": "./package/index.js",
   "types": "./package/index.d.ts",
@@ -44,6 +44,9 @@
     },
     "./v/ai_session.v": {
       "default": "./v/ai_session/ai_session.v"
+    },
+    "./v/mcp_client.v": {
+      "default": "./v/mcp_client/mcp_client.v"
     }
   },
   "files": [
@@ -60,6 +63,11 @@
         "./ai_session.v": {
           "source": "./v/ai_session",
           "entry": "./v/ai_session/ai_session.v",
+          "target": "server"
+        },
+        "./mcp_client.v": {
+          "source": "./v/mcp_client",
+          "entry": "./v/mcp_client/mcp_client.v",
           "target": "server"
         }
       }
@@ -105,7 +113,7 @@
   },
   "license": "MIT",
   "author": {
-    "name": "François Marie De Mey",
+    "name": "Fran\u00e7ois Marie De Mey",
     "email": "fmdm@emedware.dev",
     "url": "https://github.com/eddow"
   },
@@ -124,6 +132,8 @@
     "swelte",
     "ai",
     "agents",
-    "streaming"
+    "streaming",
+    "mcp",
+    "model-context-protocol"
   ]
 }

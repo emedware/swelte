@@ -63,7 +63,7 @@ try {
 			`assert.ok(typeof ai.routeAdapter === 'function', 'index: routeAdapter callable')`,
 			`assert.ok(typeof ai.DeterministicAdapter === 'function', 'index: DeterministicAdapter callable')`,
 			`const tools = await import('@swelte/ai/tools')`,
-			`for (const k of ['createToolsPlugin','toolsPlugin','createAgentPlugin','agentPlugin','toolManifestFor','selectTools','validateToolFn','emitToolManifest','emitToolBindings','emitToolDispatcher','schemaHash','agentBridgeSrc','agentQjsModuleDir']) assert.ok(tools[k] !== undefined, 'tools: ' + k)`,
+			`for (const k of ['createToolsPlugin','toolsPlugin','createAgentPlugin','agentPlugin','toolManifestFor','selectTools','validateToolFn','emitToolManifest','emitToolBindings','emitToolDispatcher','schemaHash','agentBridgeSrc','agentQjsModuleDir','agentCModuleDir','mcpClientModuleDir']) assert.ok(tools[k] !== undefined, 'tools: ' + k)`,
 			`const src = await import('@swelte/ai/tools')`,
 			`assert.ok(typeof src.createToolsPlugin === 'function', 'tools: factory callable')`,
 			`const plug = src.createToolsPlugin()`,
@@ -86,6 +86,9 @@ try {
 			`assert.equal(dir, dirname(agentV), 'agentQjsModuleDir resolves the installed agent_eval dir')`,
 			`const sessionV = join(dirname(pkgFile), 'v', 'ai_session', 'ai_session.v')`,
 			`assert.ok(existsSync(sessionV), 'v/ai_session/ai_session.v ships in the tarball')`,
+			`const mcpV = join(dirname(pkgFile), 'v', 'mcp_client', 'mcp_client.v')`,
+			`assert.ok(existsSync(mcpV), 'v/mcp_client/mcp_client.v ships in the tarball')`,
+			`assert.ok(tools.agentBridgeSrc !== undefined, 'tools: agentBridgeSrc ships')`,
 			`const bridgeSrc = tools.agentBridgeSrc('/abs/libqjs.a', '/abs/c', 1000, 16, { lib: '/abs/agent.a', cDir: '/abs/agent-c' })`,
 			`assert.ok(bridgeSrc.includes('module agent'), 'bridge stays module agent')`,
 			`tools.agentCModuleDir();`,
@@ -138,7 +141,7 @@ try {
 		}),
 	)[0]
 	const paths = packed.files.map((f) => f.path)
-	for (const need of ['package/index.js', 'package/index.d.ts', 'package/tools.js', 'package/tools.d.ts', 'package/build.js', 'package/build.d.ts', 'package/tools-types.js', 'package/tools-types.d.ts', 'v/agent_eval/agent.v', 'v/ai_session/ai_session.v', 'c/swelte_agent.c']) {
+	for (const need of ['package/index.js', 'package/index.d.ts', 'package/tools.js', 'package/tools.d.ts', 'package/build.js', 'package/build.d.ts', 'package/tools-types.js', 'package/tools-types.d.ts', 'v/agent_eval/agent.v', 'v/ai_session/ai_session.v', 'v/mcp_client/mcp_client.v', 'c/swelte_agent.c']) {
 		assert.ok(paths.includes(need), `tarball ships ${need}`)
 	}
 	console.log('tarball files ok')

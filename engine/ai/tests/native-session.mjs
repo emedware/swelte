@@ -86,7 +86,7 @@ export async function runNativeTests(probe, wsRoot) {
 		pathToFileURL(join(wsRoot, 'engine/core/dist/vite/npm-v.js'))
 	)
 	const ai = join(probe, 'node_modules/@swelte/ai')
-	const { emitToolDispatcher, agentQjsModuleDir, createAgentPlugin } = await import(
+	const { emitToolDispatcher, agentQjsModuleDir, createAgentPlugin, mcpClientModuleDir } = await import(
 		pathToFileURL(join(ai, 'package/tools.js'))
 	)
 	const { RunTracker, validateEnvelope, submitSession } = await import(
@@ -343,6 +343,7 @@ pub fn save(a Args) map[string]string {
 	const plugin = createAgentPlugin()
 	const files = plugin.generate({ dirs: { outDir: dir } })
 	cpSync(agentQjsModuleDir(), join(dir, 'agent_eval'), { recursive: true })
+	cpSync(mcpClientModuleDir(), join(dir, 'mcp_client'), { recursive: true })
 	mkdirSync(join(dir, 'agent'), { recursive: true })
 	writeFileSync(join(dir, 'agent/agent_bridge.v'), files['agent_bridge.v'])
 	writeFileSync(

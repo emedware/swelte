@@ -135,12 +135,18 @@ pub fn agent_eval(source string, bindings_json string, budgets AgentBudgets) Age
 
 // Selected-source mapping (Task 2.1): freeze alias -> source/tool at the
 // boundary. `aliases` maps the JS-safe callable to the dotted tool name;
-// `source` selects the host family (`native` today, `mcp:*` reserved).
+// `source` selects the host family (`native`, or `mcp:<source-id>` for one
+// configured MCP server — see @swelte/ai/v/mcp_client.v).
 // Only selected bindings are emitted; unknown tools or sources fail
 // closed and never create a callable. Named-only builds never import
 // this module (no QuickJS symbols leak into them).
 pub fn agent_selected_bindings(aliases map[string]string, source string) !string {
-	if source != 'native' { return error('unknown tool source: ' + source) }
+	if source != 'native' && !source.starts_with('mcp:') {
+		return error('unknown tool source: ' + source)
+	}
+	if source.starts_with('mcp:') && source.len <= 4 {
+		return error('unknown tool source: ' + source)
+	}
 	mut names := aliases.keys()
 	names.sort()
 	mut parts := []string{}

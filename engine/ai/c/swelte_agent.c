@@ -156,7 +156,7 @@ static int swelte_agent_parse_bindings(const char *json, int json_len, swelte_ag
         if (has_source != 0 && has_source != 1) return -3;
         if (!swelte_agent_is_ident(alias)) return -3;
         if (tool[0] == 0 || source[0] == 0) return -3;
-        if (strcmp(source, "native") != 0) return -3;
+        if (strcmp(source, "native") != 0 && !(strncmp(source, "mcp:", 4) == 0 && source[4] != 0)) return -3;
         for (int k = 0; k < out->count; k++) { if (strcmp(out->items[k].alias, alias) == 0) return -3; }
         memcpy(b->tool, tool, sizeof(b->tool));
         memcpy(b->alias, alias, sizeof(b->alias));
@@ -183,6 +183,12 @@ typedef struct {
     int id;
     int binding;
     int settled;
+    // Set the first time poll hands this call to the host. Poll returns the
+    // oldest open call that has NOT been handed out yet, so the host can
+    // drain several concurrent requests (e.g. Promise.all) and dispatch
+    // them in parallel, settling out of order. A serial host that settles
+    // before polling again observes the same ordering as before.
+    int handed_out;
     char *args_json;
     JSValue resolve;
     JSValue reject;
@@ -353,6 +359,7 @@ static JSValue swelte_agent_call_hosted(JSContext *ctx, JSValueConst this_val, i
     p->id = id;
     p->binding = index;
     p->settled = 0;
+    p->handed_out = 0;
     p->args_json = owned;
     p->resolve = funcs[0];
     p->reject = funcs[1];
@@ -757,8 +764,11 @@ int swelte_agent_start(int rt_handle, const char *src, int src_len,
     return handle;
 }
 static swelte_agent_pending *swelte_agent_oldest_open(swelte_agent_eval_state *e) {
+    // Oldest open call not yet handed to the host (see handed_out above):
+    // already-handed-out calls stay open until settled, but poll must not
+    // re-return them or later concurrent requests would never surface.
     for (int i = 0; i < e->next_call && i < SWELTE_AGENT_MAX_PENDING; i++) {
-        if (!e->pending[i].settled && e->pending[i].args_json) return &e->pending[i];
+        if (!e->pending[i].settled && !e->pending[i].handed_out && e->pending[i].args_json) return &e->pending[i];
     }
     return NULL;
 }
@@ -796,6 +806,7 @@ int swelte_agent_poll(int eval_handle, char *req_buf, int req_cap,
             if (need > req_cap - 1) { free(escnm); return -7; }
             snprintf(req_buf, (size_t)req_cap, "{\"eval\":%d,\"call\":%d,\"binding\":\"%s\",\"args\":%s}", eval_handle, open->id, escnm, open->args_json);
             free(escnm);
+            open->handed_out = 1;
             return 0;
         }
         if (e->done) {

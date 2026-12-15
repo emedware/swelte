@@ -955,12 +955,20 @@ pub fn publish(args PageArgs) ![]PageRow {
 				// Stage the AI-owned module + emit the bridge exactly as the
 				// plugin generate() does, then compile a probe against both
 				// archives (engine + AI glue, each mtime-guarded).
-				const { agentQjsModuleDir, agentBridgeSrc } = require('../src/plugin/build.js') as typeof import('../src/plugin/build.js')
+				const { agentQjsModuleDir, agentBridgeSrc, mcpClientModuleDir } = require('../src/plugin/build.js') as typeof import('../src/plugin/build.js')
 				const qjsSrc = agentQjsModuleDir() as string
 				const qjsDst = path.join(dir, 'agent_eval')
 				fs.mkdirSync(qjsDst, { recursive: true })
 				for (const f of fs.readdirSync(qjsSrc)) {
 					if (f.endsWith('.v')) fs.copyFileSync(path.join(qjsSrc, f), path.join(qjsDst, f))
+				}
+				// The bridge imports the AI-owned mcp_client module (MCP dispatch
+				// arm); stage it exactly as the plugin includes() does.
+				const mcpSrc = mcpClientModuleDir() as string
+				const mcpDst = path.join(dir, 'mcp_client')
+				fs.mkdirSync(mcpDst, { recursive: true })
+				for (const f of fs.readdirSync(mcpSrc)) {
+					if (f.endsWith('.v')) fs.copyFileSync(path.join(mcpSrc, f), path.join(mcpDst, f))
 				}
 				const agentDst = path.join(dir, 'agent')
 				fs.mkdirSync(agentDst, { recursive: true })
@@ -1136,15 +1144,17 @@ pub fn publish(args PageArgs) ![]PageRow {
 						'\t_, okp1, reasonp1, parked1 := agent.agent_run_program_parked(park_prog, bindings, park_allowed, \'ai\', 2000, 16, 10, 65536)',
 						'\tassert parked1, \'write should park without approval: \' + reasonp1',
 						'\tprintln(\'agent-parked-ok\')',
-						'\ttools.swelte_tool_approval_record(\'ai\', \'backend.reports.note_it\', \'{"n":10}\', \'agent-2\')',
-						'\tassert tools.swelte_tool_approval_decide(\'agent-2\', \'approved\')',
-						'\tres8, ok8, reason8, parked8 := agent.agent_run_program_parked(park_prog, bindings, park_allowed, \'ai\', 2000, 16, 10, 65536)',
+						'\tpark_run := agent.agent_last_run_id()',
+						'\tpark_op := \'agent-\' + park_run.str() + \'-2\'',
+						'\ttools.swelte_tool_approval_record(\'ai\', \'backend.reports.note_it\', \'{"n":10}\', park_op)',
+						'\tassert tools.swelte_tool_approval_decide(park_op, \'approved\')',
+						'\tres8, ok8, reason8, parked8 := agent.agent_run_program_parked_id(park_prog, bindings, park_allowed, \'ai\', 2000, 16, 10, 65536, park_run)',
 						'\tassert ok8, \'parked program should resume: \' + reason8',
 						'\tassert res8 == \'11\', \'unexpected parked result: \' + res8',
 						'\tassert !parked8, \'second run must not park\'',
 						'\tprintln(\'agent-park-resumed-ok\')',
 						'\t// Duplicate approval is a no-op; the write executed exactly once.',
-						'\tassert tools.swelte_tool_approval_decide(\'agent-2\', \'denied\')',
+						'\tassert tools.swelte_tool_approval_decide(park_op, \'denied\')',
 						'\tnotes := tools.swelte_tool_dispatch(park_allowed, \'backend.reports.probe_notes\', \'{}\', \'ai\', \'\')!',
 						'\tassert notes == \'1\', \'write must execute once, notes=\' + notes',
 						'\tprintln(\'agent-park-once-ok\')',
@@ -1271,6 +1281,10 @@ pub fn publish(args PageArgs) ![]PageRow {
 					fs.existsSync(path.join(root, '.swelte', 'agent_eval', 'agent.v')),
 					'AI-owned agent_eval module staged'
 				)
+				assert.ok(
+					fs.existsSync(path.join(root, '.swelte', 'mcp_client', 'mcp_client.v')),
+					'AI-owned mcp_client module staged for the bridge MCP arm'
+				)
 				// The staged module is byte-identical to the resolved source.
 				const { agentQjsModuleDir } = await import('../src/plugin/build.js')
 				assert.equal(
@@ -1284,6 +1298,7 @@ pub fn publish(args PageArgs) ![]PageRow {
 				await generateWith(root, [])
 				assert.equal(fs.existsSync(path.join(root, '.swelte', 'agent')), false)
 				assert.equal(fs.existsSync(path.join(root, '.swelte', 'agent_eval', 'agent.v')), false)
+				assert.equal(fs.existsSync(path.join(root, '.swelte', 'mcp_client', 'mcp_client.v')), false)
 			} finally {
 				process.chdir(prevCwd)
 				fs.rmSync(root, { recursive: true, force: true })

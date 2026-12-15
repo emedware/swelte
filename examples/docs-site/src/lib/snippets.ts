@@ -374,6 +374,26 @@ export default defineConfig({
 	plugins: [swelte({ plugins: [toolsPlugin] })],
 })`,
 	},
+	'ai-mcp-client': {
+		lang: 'v',
+		code: `module main
+
+import npm_swelte_ai.mcp_client as mcp
+
+fn main() {
+	mut c := mcp.mcp_client_new()
+	// Host-configured stdio + Streamable HTTP sources. Endpoints and
+	// credentials are host literals only — never program input.
+	c.register(mcp.McpServerConfig{id: 'local', command: 'node', args: ['server.mjs'], env: {'MCP_TOKEN': host_token()}})!
+	c.register(mcp.McpServerConfig{id: 'remote', transport: .http, endpoint: 'https://mcp.example.com/mcp', headers: {'Authorization': 'Bearer ' + host_token()}})!
+	tools := c.discover('local')! // bounded, paginated, pinned by digest
+	c.classify_read_only('local', 'echo', true)! // host classification only
+	// Side effects need a single-use exact approval first.
+	c.record_decision('alice', 'local', 'write_note', '{"text":"n"}', 'op-2', true)!
+	r := c.dispatch_authorized(['local_echo', 'local_write_note'], 'local_write_note', '{"text":"n"}', 'alice', 'op-2')
+	c.close_all()
+}`,
+	},
 	'ai-approval': {
 		lang: 'v',
 		code: `module backend
