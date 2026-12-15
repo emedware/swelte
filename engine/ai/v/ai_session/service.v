@@ -115,6 +115,11 @@ mut:
 	mu             &sync.Mutex = sync.new_mutex()
 	phase          Phase
 	cancelled      bool
+	// True while the pending operation's output (op_id) is open: set when
+	// entering .waiting, cleared when its end event is emitted (resume,
+	// or the terminal path below). Gates the close in terminal()/stop()
+	// so a successful output is never closed twice.
+	pending_open   bool
 	approval_until time.Time
 	pending        Operation
 	receipts       map[string]Receipt
@@ -214,10 +219,22 @@ fn (mut r Run) stopped() bool {
 pub fn (mut r Run) stop() {
 	r.mu.lock()
 	paused := r.phase in [.waiting, .recorded, .ready]
+	// Capture the pending op output while still under lock: its end
+	// event must precede the terminal frame below.
+	mut pending_output := ''
+	if r.pending_open && r.pending.op_id != '' {
+		pending_output = r.pending.op_id
+		r.pending_open = false
+	}
 	r.cancelled = true
 	if paused { r.phase = .ended }
 	r.mu.unlock()
 	if paused {
+		// Close the pending tool output first, or a frontend tracking
+		// outputs independently keeps a dangling approval forever.
+		if pending_output != '' {
+			r.send(pending_output, 'control', '{"end":true}')
+		}
 		r.event('control', '{"end":true}')
 		r.event('terminal', '{"reason":"cancelled"}')
 	}
@@ -230,8 +247,18 @@ fn (mut r Run) terminal(reason string) {
 		return
 	}
 	final := if r.cancelled { 'cancelled' } else { reason }
+	// Denial, expiry, dispatch failure and cancellation all funnel here:
+	// close the pending tool output before the terminal frame.
+	mut pending_output := ''
+	if r.pending_open && r.pending.op_id != '' {
+		pending_output = r.pending.op_id
+		r.pending_open = false
+	}
 	r.phase = .ended
 	r.mu.unlock()
+	if pending_output != '' {
+		r.send(pending_output, 'control', '{"end":true}')
+	}
 	encoded := json.encode(final)
 	r.event('control', '{"end":true}')
 	r.event('terminal', if final == 'failed' {
@@ -308,6 +335,10 @@ pub fn (mut r Run) resume(op Operation) ! {
 	r.phase = .running
 	output := r.receipts[op.op_id].output
 	r.mu.unlock()
+	// The pending output closes here; terminal() must not close it again.
+	r.mu.lock()
+	r.pending_open = false
+	r.mu.unlock()
 	r.results << output
 	r.send(op.op_id, 'control', '{"end":true}')
 	r.advance() or {
@@ -354,6 +385,7 @@ fn (mut r Run) advance() ! {
 					return
 				}
 				r.pending = op
+				r.pending_open = true
 				r.approval_until = time.now().add(r.service.limits.approval_ttl)
 				r.phase = .waiting
 				r.mu.unlock()

@@ -70,6 +70,49 @@ export function estimateCost(
 	}
 }
 
+/** One completed program-tool execution, correlated to its run. */
+export interface ProgramCallEvent {
+	runId: string
+	/** Program identity shared by every dependent call in one evaluation. */
+	trackId: string
+	/** Distinct operation id per call. */
+	opId: string
+	/** Qualified tool name (not the wire alias). */
+	tool: string
+	/** Canonical JSON args the program passed (exact, for approval binding). */
+	argsJson: string
+	decision: 'allowed' | 'denied' | 'executed'
+}
+
+/**
+ * Project the two trace surfaces a program run needs:
+ *  - one `tool.progress` lifecycle event per dependent call, carrying the
+ *    shared `trackId` (correlation) and a distinct operation id, and
+ *  - the single model-facing result, which must be the program's final
+ *    summary only — intermediate tool outputs never reach the model.
+ * Feed `events` into any {@link TraceSink}; pass `summary` onward as the
+ * sole tool result. This is the contract the V bridge's poll/settle loop
+ * mirrors (`agent_run_program` returns only the final value).
+ */
+export function programTraceEvents(input: {
+	runId: string
+	trackId: string
+	outputId: string
+	seqStart: number
+	calls: ProgramCallEvent[]
+}): { events: TraceEvent[]; toolResultVars: string[] } {
+	const events: TraceEvent[] = input.calls.map((c, i) => ({
+		runId: input.runId,
+		trackId: input.trackId,
+		outputId: input.outputId,
+		seq: input.seqStart + i,
+		kind: 'tool.progress',
+		tool: { name: c.tool, decision: c.decision },
+	}))
+	const toolResultVars = input.calls.map((c) => c.opId)
+	return { events, toolResultVars }
+}
+
 export function createMemorySink(): TraceSink & { events: TraceEvent[] } {
 	const events: TraceEvent[] = []
 	return { events, record: (e) => events.push(e) }

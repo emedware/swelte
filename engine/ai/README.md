@@ -276,6 +276,60 @@ Run `npm run test:native` in this package for installed V and TypeScript
 consumers, local provider fixtures and the separate optional evaluator build.
 These tests do not certify live providers.
 
+### Programmatic calls (two reads, one summary)
+
+Register `agentPlugin` alongside `toolsPlugin` when the model may compose
+calls in JS instead of issuing named tool calls. One program can await a
+read, feed its result into the next, and return only the final summary —
+intermediate outputs stay host-side and never reach the model:
+
+```ts
+// vite.config.ts: swelte({ plugins: [toolsPlugin, agentPlugin] })
+```
+
+```v
+// Backend (module backend): two read-only tools.
+pub struct NumArgs { pub: n int }
+@[tool]
+pub fn double_it(args NumArgs) int { return args.n * 2 }
+@[tool]
+pub fn add_ten(args NumArgs) int { return args.n + 10 }
+```
+
+```v
+module main
+import agent
+import agent_eval
+
+fn main() {
+	allowed := ['backend.reports.double_it', 'backend.reports.add_ten']
+	// Frozen alias → source/tool mapping (selected source only).
+	bindings := agent_eval.agent_selected_bindings({
+		'double_it': 'backend.reports.double_it',
+		'add_ten': 'backend.reports.add_ten',
+	}, 'native')!
+	prog := 'const d = await double_it({n: 21}); return await add_ten({n: d});'
+	summary, ok, reason := agent.agent_run_program(prog, bindings, allowed, 'ai', 2000, 16, 10, 65536)
+	assert ok, 'program failed: ' + reason
+	assert summary == '52' // 21*2 + 10 — intermediate 42 never leaves the host
+}
+```
+
+Only `summary` is sent back to the model. Correlate every dependent call
+for tracing with `programTraceEvents` (shared `trackId`, distinct op
+ids): the model sees one result while the sink records both operations.
+
+Approvals park the live evaluation. `agent_run_program_parked` returns
+`needs_park` at the first unapproved side-effect call; record the
+decision bound to caller + tool + exact args + op id
+(`tools.swelte_tool_approval_record` / `swelte_tool_approval_decide`),
+then re-run the same program — the dispatcher replays the stored result
+so the write executes once. Denied, mismatched, expired, or post-Stop
+
+runs never dispatch. Budgets (wall deadline, memory, call count,
+bounded JSON both ways) are cumulative across parking; disposal is
+idempotent and stale handles fail closed.
+
 ## Design docs
 
 - [AI plan](../../openspec/plans/ai.md) — provider abstraction, phases A–D, acceptance scope

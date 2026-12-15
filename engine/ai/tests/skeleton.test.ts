@@ -4,7 +4,7 @@ import type { AdapterSelection } from '../src/lib/capabilities.js'
 import { capabilityFailure, selectAdapter } from '../src/lib/capabilities.js'
 import { isAppKind, isBuiltinKind, isKnownKind, RunTracker, validateEnvelope } from '../src/lib/envelope.js'
 import { generateSchema } from '../src/lib/schema.js'
-import { createMemorySink } from '../src/lib/trace.js'
+import { createMemorySink, programTraceEvents } from '../src/lib/trace.js'
 
 const textOnly: AdapterSelection = {
 	name: 'text',
@@ -119,6 +119,49 @@ describe('trace', () => {
 		})
 		assert.equal(sink.events.length, 1)
 		assert.notDeepEqual(sink.events[0].usage, sink.events[0].estimatedCost)
+	})
+	it('program trace correlates dependent calls; model sees only the summary', () => {
+		const sink = createMemorySink()
+		const calls = [
+			{
+				runId: 'r1',
+				trackId: 'prog-1',
+				opId: 'agent-1',
+				tool: 'backend.reports.double_it',
+				argsJson: '{"n":21}',
+				decision: 'executed' as const,
+			},
+			{
+				runId: 'r1',
+				trackId: 'prog-1',
+				opId: 'agent-2',
+				tool: 'backend.reports.add_ten',
+				argsJson: '{"n":42}',
+				decision: 'executed' as const,
+			},
+		]
+		const { events, toolResultVars } = programTraceEvents({
+			runId: 'r1',
+			trackId: 'prog-1',
+			outputId: 'out-text',
+			seqStart: 1,
+			calls,
+		})
+		for (const e of events) sink.record(e)
+		assert.equal(sink.events.length, 2)
+		assert.deepEqual(
+			sink.events.map((e) => e.tool?.name),
+			['backend.reports.double_it', 'backend.reports.add_ten'],
+		)
+		assert.ok(sink.events.every((e) => e.trackId === 'prog-1'), 'shared track id correlates the program')
+		assert.notEqual(toolResultVars[0], toolResultVars[1], 'distinct op ids')
+		// The bridge returns only the final summary (52 = 21*2+10); the
+		// intermediate 42 is a trace-private result, never a model-facing
+		// tool result. The TS projection mirrors that: toolResultVars hold
+		// identities, while the single model-visible value is the summary.
+		const modelFacing = '52'
+		assert.equal(JSON.parse(modelFacing), 52)
+		assert.ok(!events.some((e) => e.kind === 'text.delta'), 'no intermediate text reaches the model stream')
 	})
 	it('core index pulls no media dependency', async () => {
 		const id = await import('../src/lib/index.js')

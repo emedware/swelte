@@ -123,5 +123,12 @@ export type {
 	ToolManifest,
 	ToolManifestEntry,
 } from './tools-types.js'
-export type { CostEstimate, PriceTable, ProviderUsage, TraceEvent, TraceSink } from './trace.js'
-export { createMemorySink, estimateCost } from './trace.js'
+export type {
+	CostEstimate,
+	PriceTable,
+	ProgramCallEvent,
+	ProviderUsage,
+	TraceEvent,
+	TraceSink,
+} from './trace.js'
+export { createMemorySink, estimateCost, programTraceEvents } from './trace.js'

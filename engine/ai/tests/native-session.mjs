@@ -251,6 +251,19 @@ pub fn save(a Args) map[string]string {
 				}
 				assert.ok(tracker.isTerminal, label)
 				if (['tool', 'race'].includes(mode)) assert.equal(tracker.endedOutputs().length, 2, label)
+				// P2: a parked approval output must close (end) before the
+				// terminal frame on Stop, denial and expiry — a frontend
+				// tracking outputs independently must not retain it.
+				if (['cancel', 'deny', 'expired'].includes(mode)) {
+					const ended = tracker.endedOutputs()
+					const approval = frames.find((f) => f.envelope.kind === 'approval.request')?.envelope.outputId
+					assert.ok(approval, label + ' (missing approval.request output)')
+					assert.ok(ended.includes(approval), label + ' (pending output left open)')
+					assert.equal(ended.length, 2, label + ' (main + approval outputs both ended)')
+					const endIdx = frames.findIndex((f) => f.envelope.outputId === approval && f.payload.end)
+					const termIdx = frames.findIndex((f) => f.envelope.kind === 'terminal')
+					assert.ok(endIdx >= 0 && termIdx >= 0 && endIdx < termIdx, label + ' (approval end must precede terminal)')
+				}
 				const success = ['plain', 'tool', 'race'].includes(mode)
 				assert.equal(
 					frames.at(-1).payload.reason,

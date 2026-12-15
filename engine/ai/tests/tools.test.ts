@@ -50,6 +50,8 @@ pub fn publish(args PageArgs) string {
 }
 `
 
+const toolchainSkips: string[] = []
+
 describe('@[tool] parse + validate', () => {
 	it('parses three tool fns with qualifiers', () => {
 		const fns = parseVFile(SRC).filter((f) => f.attr === 'tool')
@@ -397,6 +399,7 @@ describe('@[tool] manifest projection', () => {
 		const path = require('node:path') as typeof import('node:path')
 		const vbin: string = resolveV(import.meta.url)
 		if (vVersion(vbin).startsWith('(not found')) {
+			toolchainSkips.push('approval-gate:no-v-toolchain')
 			console.log('SKIP approval gate test: no V toolchain')
 			fs.rmSync(gate.dir, { recursive: true, force: true })
 			return
@@ -609,6 +612,7 @@ pub fn publish(args PageArgs) ![]PageRow {
 		const path = require('node:path') as typeof import('node:path')
 		const vbin: string = resolveV(import.meta.url)
 		if (vVersion(vbin).startsWith('(not found')) {
+			toolchainSkips.push('native-dispatch:no-v-toolchain')
 			console.log('SKIP native tool dispatch test: no V toolchain')
 		return
 		}
@@ -732,6 +736,7 @@ pub fn publish(args PageArgs) ![]PageRow {
 		const path = require('node:path') as typeof import('node:path')
 		const vbin: string = resolveV(import.meta.url)
 		if (vVersion(vbin).startsWith('(not found')) {
+			toolchainSkips.push('multi-module:no-v-toolchain')
 			console.log('SKIP multi-module tool dispatch test: no V toolchain')
 			return
 		}
@@ -936,11 +941,13 @@ pub fn publish(args PageArgs) ![]PageRow {
 			const path = require('node:path') as typeof import('node:path')
 			const vbin: string = resolveV(import.meta.url)
 			if (vVersion(vbin).startsWith('(not found')) {
-				console.log('SKIP agent bridge eval test: no V toolchain')
+				toolchainSkips.push('agent-bridge-eval:no-v-toolchain')
+			console.log('SKIP agent bridge eval test: no V toolchain')
 				return
 			}
 			if (!whichCC()) {
-				console.log('SKIP agent bridge eval test: no C compiler (archive build needs gcc/clang)')
+				toolchainSkips.push('agent-bridge-eval:no-c-compiler')
+			console.log('SKIP agent bridge eval test: no C compiler (archive build needs gcc/clang)')
 				return
 			}
 			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swelte-agent-c1-'))
@@ -960,6 +967,66 @@ pub fn publish(args PageArgs) ![]PageRow {
 				// Build both archives in the probe dir (engine + AI glue).
 				const { buildQjsLib } = require('@swelte/qjs') as typeof import('@swelte/qjs')
 				const built = buildQjsLib({ root: dir, outDir: '.' }) as { lib: string; cDir: string }
+				
+				// Two dependent native calls through the host-driven bridge:
+				// a `tools` module (same generated dispatcher as named calls)
+				// plus `agent` importing it. The program awaits one tool and
+				// feeds its result into the second; the final computed value
+				// proves both dispatched with one program (Task 1.2).
+				fs.mkdirSync(path.join(dir, 'backend'), { recursive: true })
+				fs.mkdirSync(path.join(dir, 'tools'), { recursive: true })
+				fs.writeFileSync(
+					path.join(dir, 'backend', 'reports.v'),
+					[
+						'module backend',
+						'',
+						'pub struct NumArgs {',
+						'pub:',
+						'\tn int',
+						'}',
+						'',
+						'pub fn double_it(args NumArgs) int {',
+						'\treturn args.n * 2',
+						'}',
+						'',
+						'pub fn add_ten(args NumArgs) int {',
+						'\treturn args.n + 10',
+						'}',
+						'',
+						'pub struct NoteArgs {',
+						'pub:',
+						'\tn int',
+						'}',
+						'',
+						'__global probe_note_count int',
+						'',
+						'pub fn note_it(args NoteArgs) int {',
+						'\tprobe_note_count++',
+						'\treturn probe_note_count',
+						'}',
+						'',
+						'pub fn probe_notes() int {',
+						'\treturn probe_note_count',
+						'}',
+						'',
+					].join('\n'),
+				)
+				fs.writeFileSync(
+					path.join(dir, 'tools', 'tools.gen.v'),
+					emitToolDispatcher([
+						{
+							mod: 'backend/reports',
+							dir: 'backend',
+							fns: [
+								{ fn: 'double_it', argsStruct: 'NumArgs', fallible: false },
+								{ fn: 'add_ten', argsStruct: 'NumArgs', fallible: false },
+								{ fn: 'note_it', argsStruct: 'NoteArgs', fallible: false, sideEffect: true },
+								{ fn: 'probe_notes', argsStruct: null, fallible: false },
+							],
+						},
+					]),
+				)
+
 				const { agentCModuleDir } = require('../src/plugin/build.js') as typeof import('../src/plugin/build.js')
 				const agentLib = buildQjsLib({ root: dir, outDir: '.', sourceDir: agentCModuleDir(), archiveName: 'qjs_agent' })
 				fs.writeFileSync(path.join(agentDst, 'agent_bridge.v'), agentBridgeSrc(built.lib, built.cDir, 1000, 16, { lib: agentLib.lib, cDir: agentLib.cDir }))
@@ -969,8 +1036,25 @@ pub fn publish(args PageArgs) ![]PageRow {
 						'module main',
 						'',
 						'import agent',
+						'import tools',
+						'import agent_eval',
+						'import time',
 						'',
 						'fn main() {',
+						'\t// ---- 1.3: cumulative budgets + cleanup (pure eval, no host).',
+						'\t_, bok1, breason1 := agent.agent_run_eval(\'while(true){}\', \'[]\', 50, 16, 10, 65536)',
+						'\tassert !bok1 && breason1 == \'timeout\', \'budget timeout failed\'',
+						'\tprintln(\'agent-budget-timeout-ok\')',
+						'\t_, bok2, breason2 := agent.agent_run_eval(\'return new Array(1000000).fill(0)\', \'[]\', 2000, 1, 10, 65536)',
+						'\tassert !bok2, \'oversize allocation should fail: \' + breason2',
+						'\tprintln(\'agent-budget-memory-ok\')',
+						'\t_, bok3, breason3 := agent.agent_run_eval(\'return double_it({})\', agent_eval.agent_demo_bindings(), 2000, 16, 0, 10)',
+						'\tassert !bok3, \'zero-call budget should reject: \' + breason3',
+						'\tprintln(\'agent-budget-calls-ok\')',
+						'\trok, rok2, rreason := agent.agent_run_eval(\'return 40 + 2\', \'[]\', 2000, 16, 10, 65536)',
+						'\tassert rok2, \'fresh eval after budgets failed: \' + rreason',
+						'\tassert rok == \'42\', \'unexpected fresh result: \' + rok',
+						'\tprintln(\'agent-budget-fresh-ok\')',
 						'\t// Pure eval: no bindings, real QuickJS result.',
 						'\tres, ok, reason := agent.agent_run_eval(\'return 1 + 2\', \'[]\', 1000, 16, 10, 65536)',
 						'\tassert ok, \'pure eval failed: \' + reason',
@@ -981,11 +1065,11 @@ pub fn publish(args PageArgs) ![]PageRow {
 						'\tassert ok2, \'await eval failed: \' + reason2',
 						'\tassert res2 == \'42\', \'unexpected await result: \' + res2',
 						'\tprintln(\'agent-await-ok\')',
-						'\t// Declared binding without a wired host dispatcher rejects',
+						'\t// One-shot entry has no host dispatcher: declared bindings',
 						'\t// actionably (stub names the binding + resolved args) —',
 						'\t// the native side effect never runs.',
 						'\t_, ok3, reason3 := agent.agent_run_eval(\'return top_commands({"limit": 2})\', \'[{"name": "top_commands"}]\', 1000, 16, 10, 65536)',
-						'\tassert !ok3, \'stub binding should reject\'',
+						'\tassert !ok3, \'one-shot binding should reject\'',
 						'\tprintln(\'agent-stub-rejects-ok: \' + reason3)',
 						'\t// Timeout budget fails closed.',
 						'\t_, ok4, reason4 := agent.agent_run_eval(\'while(true){}\', \'[]\', 50, 16, 10, 65536)',
@@ -997,6 +1081,79 @@ pub fn publish(args PageArgs) ![]PageRow {
 						'\tassert !ok5, \'oversize result should reject\'',
 						'\tassert reason5 == \'budget-exhausted\', \'wrong reason: \' + reason5',
 						'\tprintln(\'agent-result-cap-ok\')',
+						'\t// ---- 1.3 (hosted): I/O timeout, excess calls, settle cap, repeated disposal.',
+						'\th1, herr1 := agent_eval.agent_start(\'return await double_it({})  // never settled: I/O gap trips the 300ms wall deadline\', agent_eval.agent_demo_bindings(), agent_eval.AgentBudgets{ timeout_ms: 300, mem_cap_mb: 16, max_calls: 10, max_result_b: 65536 })',
+						'\tassert h1 > 0, \'start slow eval failed: \' + herr1',
+						'\tp1 := agent_eval.agent_poll(h1)',
+						'\tassert p1.kind == .request, \'slow call should queue a request\'',
+						'\ttime.sleep(500 * time.millisecond)',
+						'\tp1b := agent_eval.agent_poll(h1)',
+						'\tassert p1b.kind == .running && p1b.reason.contains(\'timeout\'), \'I/O gap should trip deadline: \' + p1b.reason',
+						'\tprintln(\'agent-io-timeout-ok\')',
+						'\tagent_eval.agent_dispose(h1)',
+						'\tagent_eval.agent_dispose(h1)',
+						'\tprintln(\'agent-dispose-idempotent-ok\')',
+						'\t// Excess calls: max_calls=1, two awaits.',
+						'\th2, herr2 := agent_eval.agent_start(\'const a = await double_it({}); return await add_ten({})\', agent_eval.agent_demo_bindings(), agent_eval.AgentBudgets{ timeout_ms: 2000, mem_cap_mb: 16, max_calls: 1, max_result_b: 65536 })',
+						'\tassert h2 > 0, \'start excess-call eval failed: \' + herr2',
+						'\tq1 := agent_eval.agent_poll(h2)',
+						'\tassert q1.kind == .request, \'first call should queue\'',
+						'\tassert agent_eval.agent_settle(h2, q1.request.call, true, \'1\') == \'\', \'settle first call\'',
+						'\tq2 := agent_eval.agent_poll(h2)',
+						'\tassert q2.kind == .running && q2.reason.contains(\'exception\'), \'excess call should reject: \' + q2.reason',
+						'\tprintln(\'agent-excess-calls-ok\')',
+						'\tagent_eval.agent_dispose(h2)',
+						'\t// Oversized intermediate settle fails closed.',
+						'\th3, herr3 := agent_eval.agent_start(\'return await double_it({})\', agent_eval.agent_demo_bindings(), agent_eval.AgentBudgets{ timeout_ms: 2000, mem_cap_mb: 16, max_calls: 10, max_result_b: 16 })',
+						'\tassert h3 > 0, \'start settle-cap eval failed: \' + herr3',
+						'\tr3 := agent_eval.agent_poll(h3)',
+						'\tassert r3.kind == .request, \'settle-cap call should queue\'',
+						'\tassert agent_eval.agent_settle(h3, r3.request.call, true, \'{"v":12345678901234567890}\') != \'\', \'oversized settle must fail\'',
+						'\tprintln(\'agent-settle-cap-ok\')',
+						'\tagent_eval.agent_dispose(h3)',
+					'\t// Two dependent native calls, one program (host-driven path).',
+					'\tallowed := [\'backend.reports.double_it\', \'backend.reports.add_ten\']',
+					'\tbindings := agent_eval.agent_demo_bindings()',
+					'\tprog := \'const d = await double_it({n: 21}); return await add_ten({n: d});\'',
+					'\tres6, ok6, reason6 := agent.agent_run_program(prog, bindings, allowed, \'ai\', 2000, 16, 10, 65536)',
+					'\tassert ok6, \'two-call program failed: \' + reason6',
+					'\tassert res6 == \'52\', \'unexpected two-call result: \' + res6',
+					'\tprintln(\'agent-two-call-ok\')',
+						'\t// ---- 2.1: same mapping for named + programmatic. Unselected or bad-schema calls never dispatch.',
+						'\t// Program passes a string where int is required: dispatcher decode fails before the fn runs.',
+						'\tbad_prog := \'return await double_it({n: {}})\'',
+						'\t_, okbad, _ := agent.agent_run_program(bad_prog, bindings, allowed, \'ai\', 2000, 16, 10, 65536)',
+						'\tassert !okbad, \'schema-invalid program call must fail\'',
+						'\tprintln(\'agent-bad-args-ok\')',
+						'\t// Bindings frozen with both tools, but the run allows only one: the second must never dispatch.',
+						'\tone_only := [\'backend.reports.double_it\']',
+						'\t_, okone, _ := agent.agent_run_program(prog, bindings, one_only, \'ai\', 2000, 16, 10, 65536)',
+						'\tassert !okone, \'unselected second call must fail\'',
+						'\tprintln(\'agent-unselected-ok\')',
+						'\t// ---- 2.2: approval parking. Read completes, write parks; one approval executes once.',
+						'\tpark_prog := \'const d = await double_it({n: 5}); const c = await note_it({n: d}); return c + d\'',
+						'\tpark_allowed := [\'backend.reports.double_it\', \'backend.reports.note_it\', \'backend.reports.probe_notes\']',
+						'\t_, okp1, reasonp1, parked1 := agent.agent_run_program_parked(park_prog, bindings, park_allowed, \'ai\', 2000, 16, 10, 65536)',
+						'\tassert parked1, \'write should park without approval: \' + reasonp1',
+						'\tprintln(\'agent-parked-ok\')',
+						'\ttools.swelte_tool_approval_record(\'ai\', \'backend.reports.note_it\', \'{"n":10}\', \'agent-2\')',
+						'\tassert tools.swelte_tool_approval_decide(\'agent-2\', \'approved\')',
+						'\tres8, ok8, reason8, parked8 := agent.agent_run_program_parked(park_prog, bindings, park_allowed, \'ai\', 2000, 16, 10, 65536)',
+						'\tassert ok8, \'parked program should resume: \' + reason8',
+						'\tassert res8 == \'11\', \'unexpected parked result: \' + res8',
+						'\tassert !parked8, \'second run must not park\'',
+						'\tprintln(\'agent-park-resumed-ok\')',
+						'\t// Duplicate approval is a no-op; the write executed exactly once.',
+						'\tassert tools.swelte_tool_approval_decide(\'agent-2\', \'denied\')',
+						'\tnotes := tools.swelte_tool_dispatch(park_allowed, \'backend.reports.probe_notes\', \'{}\', \'ai\', \'\')!',
+						'\tassert notes == \'1\', \'write must execute once, notes=\' + notes',
+						'\tprintln(\'agent-park-once-ok\')',
+						'\t// Denied + mismatch + post-Stop never execute.',
+						'\ttools.swelte_tool_approval_record(\'ai\', \'backend.reports.note_it\', \'{"n":99}\', \'agent-deny\')',
+						'\tassert tools.swelte_tool_approval_decide(\'agent-deny\', \'denied\')',
+						'\td := tools.swelte_tool_dispatch(park_allowed, \'backend.reports.note_it\', \'{"n":99}\', \'ai\', \'agent-deny\') or { \'denied\' }',
+						'\tassert d == \'denied\', \'denied write must not run\'',
+						'\tprintln(\'agent-park-denied-ok\')',
 						'}',
 						'',
 					].join('\n'),
@@ -1017,6 +1174,21 @@ pub fn publish(args PageArgs) ![]PageRow {
 					'agent-stub-rejects-ok',
 					'agent-timeout-ok',
 					'agent-result-cap-ok',
+					'agent-two-call-ok',
+					'agent-bad-args-ok',
+					'agent-unselected-ok',
+					'agent-parked-ok',
+					'agent-park-resumed-ok',
+					'agent-park-once-ok',
+					'agent-park-denied-ok',
+					'agent-io-timeout-ok',
+					'agent-dispose-idempotent-ok',
+					'agent-excess-calls-ok',
+					'agent-settle-cap-ok',
+					'agent-budget-timeout-ok',
+					'agent-budget-memory-ok',
+					'agent-budget-calls-ok',
+					'agent-budget-fresh-ok',
 				]) {
 					assert.ok(out.includes(line), `missing ${line}, got: ` + out)
 				}
@@ -1051,7 +1223,15 @@ pub fn publish(args PageArgs) ![]PageRow {
 			assert.ok(src.includes('return 1000'), 'bridge bakes the timeout budget')
 			// Agent budgets never leak into the named-call dispatcher: the
 			// dispatcher module stays QJS-free (no include, no flag).
-			assert.ok(!src.includes('swelte_tool_dispatch'), 'bridge never touches named dispatch')
+			assert.ok(src.includes('swelte_tool_dispatch'), 'host-driven programs dispatch through the generated native entry')
+			assert.ok(src.includes('agent_run_program'), 'bridge exposes the host-driven program entry')
+		})
+		it('named-only dispatcher links without QuickJS (no agent_eval import)', async () => {
+			const { emitToolDispatcher } = await import('../src/plugin/build.js')
+			const disp = emitToolDispatcher([{ mod: 'backend/reports', dir: 'backend', fns: [{ fn: 'top_pages', argsStruct: 'PageArgs', fallible: true }] }])
+			assert.ok(!disp.includes('agent_eval') && !disp.includes('swelte_agent') && !disp.includes('swelte_qjs'), 'named dispatcher must not reference QuickJS')
+			assert.ok(!disp.includes('#flag'), 'named dispatcher must carry no linker flags')
+			assert.ok(disp.includes('module tools'), 'dispatcher is module tools')
 		})
 		it('agent plugin stages agent_eval/ + emits the bridge; removal prunes both', async () => {
 			const fs = require('node:fs') as typeof import('node:fs')
@@ -1108,6 +1288,9 @@ pub fn publish(args PageArgs) ![]PageRow {
 				process.chdir(prevCwd)
 				fs.rmSync(root, { recursive: true, force: true })
 			}
+		})
+		it('toolchain skips are recorded separately from passes', () => {
+			assert.deepEqual(toolchainSkips, [], 'toolchain skips must be explicit, not silent passes: ' + toolchainSkips.join(','))
 		})
 		it('without @swelte/qjs installed the archive step fails actionably', async () => {
 			// The child node process resolves @swelte/qjs from the

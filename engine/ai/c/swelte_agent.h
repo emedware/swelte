@@ -56,6 +56,34 @@
 //     server-only reporting. No global error slot: concurrent evals
 //     cannot consume each other's diagnostics.
 //
+// Host-driven lifecycle (programmatic dispatch — design §Decisions):
+//   int  swelte_agent_start(rt, src, src_len, bindings_json, bindings_len,
+//                            timeout_ms, mem_cap_mb, max_calls, max_result_b,
+//                            diag, diag_cap) -> eval handle (>0) or negative.
+//   int  swelte_agent_poll(eval, req_buf, req_cap, req_len_out,
+//                           diag, diag_cap)
+//        0 = host request ready (req_buf holds bounded JSON
+//            {"eval":H,"call":C,"binding":N,"args":...}),
+//        1 = running, no request outstanding (pumped, still pending),
+//        2 = done, final JSON value in req_buf (req_len_out = full len),
+//        negative = failure (-1/-2/-3/-5/-6/-7 as above, -8 stale handle).
+//   int  swelte_agent_settle(eval, call_id, ok, result_json, result_len,
+//                             diag, diag_cap) -> 0 on accept, negative on
+//        stale handle (-8), unknown call (-2), malformed JSON (-3),
+//        oversize payload (-7), timeout (-5).
+//   void swelte_agent_dispose(eval) — idempotent; frees the context,
+//        rejects outstanding promises internally, bumps the generation so
+//        late replies can never hit a reused slot.
+//   - each binding call creates an owned promise + a bounded JSON request
+//     identified by evaluation and call IDs. Only the owning thread
+//     enters QuickJS. Runtime locks are released before host work (V
+//     dispatches between poll and settle with no JS on the stack).
+//   - malformed (JSON-unserializable) arguments reject that call — never
+//     substituted with an empty object.
+//   - cumulative budgets (wall deadline covering I/O gaps, memory, call
+//     count, bounded JSON in both directions) are enforced on every
+//     entry; outstanding calls are cancelled on dispose/expiry.
+//
 // Guards (enforced here, not in JS):
 //   - interrupt handler: wall-clock budget in ms (0 = none; agent prod
 //     ~1000). On fire the eval aborts → -5.
@@ -76,13 +104,31 @@ extern "C" {
 // Evaluate one agent program. `result_len_out` receives the FULL needed
 // length (excluding NUL). Return 0 on success (check the len), negative
 // on failure (-1 exception, -5 timeout, -6 memory, -3 load/compile, -7
-// call/result budget, -2 unknown binding).
+// call/result budget, -2 unknown binding, -8 stale handle).
 int swelte_agent_eval(int rt_handle, const char *src, int src_len,
                       const char *bindings_json, int bindings_len,
                       char *out_buf, int out_cap, int *result_len_out,
                       int timeout_ms, unsigned mem_cap_mb, int max_calls,
                       int max_result_b, char *diagnostic_buf,
                       int diagnostic_cap);
+
+// Host-driven lifecycle: start returns an eval handle (>0) or negative.
+int swelte_agent_start(int rt_handle, const char *src, int src_len,
+                       const char *bindings_json, int bindings_len,
+                       int timeout_ms, unsigned mem_cap_mb, int max_calls,
+                       int max_result_b, char *diagnostic_buf,
+                       int diagnostic_cap);
+// Poll returns 0 (request ready), 1 (running, nothing to do),
+// 2 (done, final value in req_buf) or negative on failure.
+int swelte_agent_poll(int eval_handle, char *req_buf, int req_cap,
+                      int *req_len_out, char *diagnostic_buf,
+                      int diagnostic_cap);
+// Settle one queued call: ok!=0 fulfils with result_json, ok==0 rejects.
+int swelte_agent_settle(int eval_handle, int call_id, int ok,
+                        const char *result_json, int result_len,
+                        char *diagnostic_buf, int diagnostic_cap);
+// Idempotent teardown; unknown handles are ignored.
+void swelte_agent_dispose(int eval_handle);
 
 #ifdef __cplusplus
 }

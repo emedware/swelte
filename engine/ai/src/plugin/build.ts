@@ -672,7 +672,9 @@ export function agentCModuleDir(fromUrl: string = import.meta.url): string {
 
 /** Agent bridge source (`agent/agent_bridge.v`): `module agent` importing
  *  the AI-owned `module agent_eval`, exposing `agent_run_eval` (program +
- *  selected bindings + budgets → `AgentResult`) behind the run allowlist.
+ *  selected bindings + budgets → `AgentResult`) behind the run allowlist,
+ *  plus the host-driven `agent_run_program` (start/poll/settle/dispose
+ *  over `swelte_tool_dispatch` — two dependent reads in one eval).
  *  The module is named `agent_bridge` (not `agent`) so the bridge file and
  *  the staged agent_eval module never share a leaf V module name.
  *  Links two archives in dependency order: the AI glue archive first
@@ -700,6 +702,7 @@ export function agentBridgeSrc(
 module agent
 
 import agent_eval
+import tools
 
 #include "swelte_agent.h"
 #flag -I ${cDir}
@@ -734,6 +737,96 @@ pub fn agent_run_eval(source string, bindings_json string, timeout_ms int, mem_c
 		return '', false, res.reason
 	}
 	return res.result, true, ''
+}
+
+// Host-driven program: poll queued binding requests and dispatch each
+// through 'swelte_tool_dispatch' (same allowlist + approval gate as named
+// calls), then settle the owning promise. Only the final program value is
+// returned — intermediate tool outputs stay host-side. The generated
+// native entry (allowed, name, args, caller, op) keeps this bridge
+// never hard-codes a tool module.
+pub fn agent_run_program(source string, bindings_json string, allowed []string, caller string, timeout_ms int, mem_cap_mb u32, max_calls int, max_result_b int) (string, bool, string) {
+	agent_qjs_ready = true
+	budgets := agent_eval.AgentBudgets{
+		timeout_ms: timeout_ms
+		mem_cap_mb: mem_cap_mb
+		max_calls: max_calls
+		max_result_b: max_result_b
+	}
+	handle, start_err := agent_eval.agent_start(source, bindings_json, budgets)
+	if handle <= 0 {
+		return '', false, start_err
+	}
+	defer { agent_eval.agent_dispose(handle) }
+	mut spins := 0
+	for _ in 0 .. 100000 {
+		p := agent_eval.agent_poll(handle)
+		if p.kind == .done {
+			return p.result, true, ''
+		}
+		if p.kind == .running {
+			if p.reason != '' {
+				return '', false, p.reason
+			}
+			spins++
+			if spins > 10000 {
+				return '', false, 'budget-exhausted'
+			}
+			continue
+		}
+		res := tools.swelte_tool_dispatch(allowed, p.request.binding, p.request.args, caller, 'agent-' + p.request.call.str()) or {
+			_ := agent_eval.agent_settle(handle, p.request.call, false, err.msg())
+			continue
+		}
+		_ := agent_eval.agent_settle(handle, p.request.call, true, res)
+	}
+	return '', false, 'budget-exhausted'
+}
+// Parked variant: the loop pauses at the first side-effect call that
+// lacks an approved decision. The caller keeps the same program text
+// and resumes by dispatching again with the same op id after recording
+// the decision — the dispatcher's replay table returns the stored
+// result without re-executing, and the engine re-runs only from the
+// parked wait (no earlier tool output is replayed through JS).
+pub fn agent_run_program_parked(source string, bindings_json string, allowed []string, caller string, timeout_ms int, mem_cap_mb u32, max_calls int, max_result_b int) (string, bool, string, bool) {
+	agent_qjs_ready = true
+	budgets := agent_eval.AgentBudgets{
+		timeout_ms: timeout_ms
+		mem_cap_mb: mem_cap_mb
+		max_calls: max_calls
+		max_result_b: max_result_b
+	}
+	handle, start_err := agent_eval.agent_start(source, bindings_json, budgets)
+	if handle <= 0 {
+		return '', false, start_err, false
+	}
+	defer { agent_eval.agent_dispose(handle) }
+	mut spins := 0
+	for _ in 0 .. 100000 {
+		p := agent_eval.agent_poll(handle)
+		if p.kind == .done {
+			return p.result, true, '', false
+		}
+		if p.kind == .running {
+			if p.reason != '' {
+				return '', false, p.reason, false
+			}
+			spins++
+			if spins > 10000 {
+				return '', false, 'budget-exhausted', false
+			}
+			continue
+		}
+		res := tools.swelte_tool_dispatch(allowed, p.request.binding, p.request.args, caller, 'agent-' + p.request.call.str()) or {
+			if err.msg().contains('approval') {
+				return '', false, err.msg(), true
+			}
+			_ := agent_eval.agent_settle(handle, p.request.call, false, err.msg())
+			continue
+		}
+		_ := agent_eval.agent_settle(handle, p.request.call, true, res)
+	}
+	return '', false, 'budget-exhausted', false
 }
 `
 }
