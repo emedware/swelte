@@ -20,24 +20,18 @@ export { isTrackPayload } from './boundary.js'
 // values (`emitTool*`, `toolManifestFor`, `validateToolFn`, `selectTools`,
 // `schemaHash`, `agentBridgeSrc`, …) live exclusively behind the
 // `@swelte/ai/tools` subpath (node-only: vite plugin registration +
-// `./build.js`). They are intentionally NOT re-exported here: `./tools.js`
-// imports `./build.js` (node-only: `node:*` + the `@swelte/core/vite`
-// plugin barrel), and this browser-safe index must never pull that chain
-// into client bundles — Rollup retains the module-scope plugin
-// instantiation and its toolchain chain, breaking browser builds. The
-// type-only `./build.js` exports below erase at compile time and are safe.
+// `../plugin/build.js`). They are intentionally NOT re-exported here: the
+// plugin tree imports `node:*` + the `@swelte/core/vite` plugin barrel, and
+// this browser-safe index must never pull that chain into client bundles —
+// Rollup retains the module-scope plugin instantiation and its toolchain
+// chain, breaking browser builds. The type-only contract re-exports below
+// come from the browser-safe `tools-types.ts` and erase at compile time.
 export type {
 	ToolDispatchModule,
 	ToolDispatchTarget,
 	ToolManifest,
 	ToolManifestEntry,
-} from './build.js'
-// NOTE: the plugin entry points (`toolsPlugin`, `agentPlugin`,
-// `createToolsPlugin`, `createAgentPlugin`) and the build-time generator
-// values (`emitTool*`, `toolManifestFor`, `validateToolFn`, `selectTools`,
-// `schemaHash`, `agentBridgeSrc`, …) live exclusively behind the
-// `@swelte/ai/tools` subpath (node-only). The type-only tool shapes below
-// erase at compile time and are safe.
+} from './tools-types.js'
 export type {
 	AdapterCaps,
 	AdapterSelection,
@@ -92,4 +86,3 @@ export type { WireEvent } from './sse.js'
 export { createSseParser, decodeSseEvent, encodeSseEvent } from './sse.js'
 export type { CostEstimate, PriceTable, ProviderUsage, TraceEvent, TraceSink } from './trace.js'
 export { createMemorySink, estimateCost } from './trace.js'
-export { VERSION } from './version.js'

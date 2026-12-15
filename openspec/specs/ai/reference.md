@@ -3,10 +3,16 @@
 > Detailed reference for the [capability contract](spec.md). Implementation
 > notes and measurements describe their stated scope, not additional guarantees.
 
-Browser-safe library surface (no `node:*` imports — see `version.ts`). The package
+Browser-safe library surface (no `node:*` imports, no `src/plugin/` imports —
+`tests/boundary.test.ts` rejects both). The package
 boundary is `src/lib/index.ts`; `src/routes/` is dogfood and never published.
-`@swelte/media` is an optional peer — only `media.ts` / `boundary.ts` may touch
-media shapes, and only as structural contracts.
+Node-only plugin factories + generators live in `src/plugin/` behind
+`@swelte/ai/tools`. The shared tool contract types (`ToolManifest`,
+`ToolManifestEntry`, `ToolDispatchModule`, `ToolDispatchTarget`) live in
+browser-safe `src/lib/tools-types.ts`, re-exported type-only from both
+entries. Version introspection is `package.json` only (no `VERSION`
+constant). `@swelte/media` is an optional peer — only `media.ts` /
+`boundary.ts` may touch media shapes, and only as structural contracts.
 
 | module | owns | key exports |
 |---|---|---|
@@ -23,7 +29,7 @@ media shapes, and only as structural contracts.
 | `schema.ts` | versioned shape identity for tools / outputs / app events / trace | `SchemaIdentity`, `schemaId`, `WireStruct`, `GeneratedSchema`, `generateSchema` |
 | `boundary.ts` | media type contracts only — never imports `@swelte/media` | `MediaTrackRef`, `MediaAssetRef`, `MediaEventPayload`, `isTrackPayload` |
 | `media.ts` | Phase-D placeholder entry point (`@swelte/ai/media`) | `assertMediaReady` (throws until implemented) |
-| `version.ts` | browser-safe version constant | `VERSION` |
+| `tools-types.ts` | browser-safe shared tool contract types (index + plugin) | `ToolManifest`, `ToolManifestEntry`, `ToolDispatchModule`, `ToolDispatchTarget` |
 | `index.ts` | public re-export surface | everything above (minus dogfood) |
 
 ## Static structure
@@ -247,6 +253,7 @@ flowchart TD
   `schema` consume it. None of them import each other (except `trace` -> `schema`
   for the `SchemaIdentity` field type).
 - `boundary` is type-only; `media` re-exports it and throws until Phase D.
+- `tools-types` is type-only; `index.ts` + `src/plugin/` share it (browser-safe).
 - `index.ts` re-exports the public surface only — consumer demos (e.g. the
   `examples/shell` approval helper in its own `src/lib/`) are never imported
   from `#lib`.

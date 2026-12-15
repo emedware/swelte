@@ -287,13 +287,7 @@ function validateRelease(line, changes) {
 	// Browser-safe version constants in published src/lib (SSR/client bundles
 	// forbid node: imports, so these duplicate package.json — gate the sync
 	// when the source file is present (release fixtures copy manifests only).
-	try {
-		const aiVersion = readJson('engine/ai/package.json', changes).version
-		const aiConst = readFileSync('engine/ai/src/lib/version.ts', 'utf8')
-		if (!aiConst.includes(`'${aiVersion}'`)) problems.push('engine/ai VERSION constant out of sync with package.json')
-	} catch (e) {
-		if (e?.code !== 'ENOENT') problems.push('engine/ai version constant unreadable')
-	}
+	// (`@swelte/ai` has no VERSION constant: no CLI/test/adapter/MCP reads it.)
 	return problems
 }
 

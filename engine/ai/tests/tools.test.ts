@@ -5,7 +5,8 @@ import { describe, it } from 'node:test'
 const require = createRequire(import.meta.url)
 import { parseStructs, parseVFile as parse } from '@swelte/core/vite'
 const parseVFile = (source: string) => parse(source, ['tool'])
-import { validateToolFn } from '../src/lib/build.js'
+import { validateToolFn } from '../src/plugin/build.js'
+import type { ToolManifestEntry } from '../src/lib/tools-types.js'
 import {
 	emitToolBindings,
 	emitToolDispatcher,
@@ -15,8 +16,7 @@ import {
 	toolDocComments,
 	toolManifestFor,
 	validateAgainstSchema,
-	type ToolManifestEntry,
-} from '../src/lib/build.js'
+} from '../src/plugin/build.js'
 
 const SRC = `module reports
 
@@ -876,7 +876,7 @@ pub fn publish(args PageArgs) ![]PageRow {
 			const os = require('node:os') as typeof import('node:os')
 			const path = require('node:path') as typeof import('node:path')
 			const { pathToFileURL } = require('node:url') as typeof import('node:url')
-			const { createToolsPlugin } = await import('../src/lib/tools.js')
+			const { createToolsPlugin } = await import('../src/plugin/tools.js')
 			const root = mkApp(true)
 			try {
 				await generateWith(root, [createToolsPlugin()])
@@ -907,7 +907,7 @@ pub fn publish(args PageArgs) ![]PageRow {
 		it('removing the plugin prunes the module in the same output dir', async () => {
 			const fs = require('node:fs') as typeof import('node:fs')
 			const path = require('node:path') as typeof import('node:path')
-			const { createToolsPlugin } = await import('../src/lib/tools.js')
+			const { createToolsPlugin } = await import('../src/plugin/tools.js')
 			const root = mkApp(true)
 			try {
 				await generateWith(root, [createToolsPlugin()])
@@ -948,7 +948,7 @@ pub fn publish(args PageArgs) ![]PageRow {
 				// Stage the AI-owned module + emit the bridge exactly as the
 				// plugin generate() does, then compile a probe against both
 				// archives (engine + AI glue, each mtime-guarded).
-				const { agentQjsModuleDir, agentBridgeSrc } = require('../src/lib/build.js') as typeof import('../src/lib/build.js')
+				const { agentQjsModuleDir, agentBridgeSrc } = require('../src/plugin/build.js') as typeof import('../src/plugin/build.js')
 				const qjsSrc = agentQjsModuleDir() as string
 				const qjsDst = path.join(dir, 'agent_eval')
 				fs.mkdirSync(qjsDst, { recursive: true })
@@ -1026,14 +1026,14 @@ pub fn publish(args PageArgs) ![]PageRow {
 		it('agentQjsModuleDir resolves AI-owned evaluation sources', async () => {
  const fs = require('node:fs') as typeof import('node:fs')
  const path = require('node:path') as typeof import('node:path')
- const { agentQjsModuleDir } = await import('../src/lib/build.js')
+ const { agentQjsModuleDir } = await import('../src/plugin/build.js')
  const dir = agentQjsModuleDir()
  assert.ok(fs.existsSync(path.join(dir, 'agent.v')))
  assert.ok(fs.existsSync(path.join(dir, '..', 'c', 'swelte_agent.c')))
  assert.ok(!fs.existsSync(path.join(dir, '..', 'c', 'swelte_render.c')))
  })
 		it('agent bridge source carries the shared-link contract', async () => {
-			const { agentBridgeSrc } = await import('../src/lib/build.js')
+			const { agentBridgeSrc } = await import('../src/plugin/build.js')
 			const src = agentBridgeSrc('/abs/libqjs.a', '/abs/c', 1000, 16, {
 				lib: '/abs/libqjs_agent.a',
 				cDir: '/abs/agent-c',
@@ -1055,7 +1055,7 @@ pub fn publish(args PageArgs) ![]PageRow {
 		it('agent plugin stages agent_eval/ + emits the bridge; removal prunes both', async () => {
 			const fs = require('node:fs') as typeof import('node:fs')
 			const path = require('node:path') as typeof import('node:path')
-			const { createAgentPlugin } = await import('../src/lib/tools.js')
+			const { createAgentPlugin } = await import('../src/plugin/tools.js')
 			const root = mkApp(false)
 			// The agent plugin resolves the app root from cwd (same
 			// assumption as real `vite build`): chdir into the scratch app
@@ -1091,7 +1091,7 @@ pub fn publish(args PageArgs) ![]PageRow {
 					'AI-owned agent_eval module staged'
 				)
 				// The staged module is byte-identical to the resolved source.
-				const { agentQjsModuleDir } = await import('../src/lib/build.js')
+				const { agentQjsModuleDir } = await import('../src/plugin/build.js')
 				assert.equal(
 					fs.readFileSync(path.join(root, '.swelte', 'agent_eval', 'agent.v'), 'utf8'),
 					fs.readFileSync(path.join(agentQjsModuleDir(), 'agent.v'), 'utf8'),
@@ -1115,7 +1115,7 @@ pub fn publish(args PageArgs) ![]PageRow {
 			const fs = require('node:fs') as typeof import('node:fs')
 			const os = require('node:os') as typeof import('node:os')
 			const path = require('node:path') as typeof import('node:path')
-			const { createAgentPlugin } = await import('../src/lib/tools.js')
+			const { createAgentPlugin } = await import('../src/plugin/tools.js')
 			const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'swelte-agent-noqjs-'))
 			try {
 				const plugin = createAgentPlugin()

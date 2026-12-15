@@ -53,7 +53,7 @@
     "preview": "swelte preview",
     "check": "swelte check",
     "check:svelte": "svelte-check --compiler-warnings \"a11y:ignore\"",
-    "package": "swelte package",
+    "package": "swelte package && node scripts/compile-plugin.mjs",
     "pretest": "tsc -p tsconfig.test.json",
     "test": "node --test --test-reporter=spec \"dist-test/**/*.test.js\"",
     "prepublishOnly": "npm run package"

@@ -9,20 +9,12 @@ import { dirname, join, resolve } from 'node:path'
 import type { RpcFn, SweltePlugin, SweltePluginDeclaration, VStruct } from '@swelte/core/vite'
 import { defineSweltePlugin } from '@swelte/core/vite'
 
-export interface ToolManifestEntry {
-	/** Manifest tool name: `<mod-path-dots>.<fn>` (e.g. `reports.top_pages`). */
-	name: string
-	/** True when declared `@[tool('side-effect')]` — needs backend approval. */
-	sideEffect: boolean
-	description: string
-	inputSchema: Record<string, unknown>
-	outputSchema: Record<string, unknown>
-}
-
-export interface ToolManifest {
-	version: 1
-	tools: ToolManifestEntry[]
-}
+import type {
+	ToolDispatchModule,
+	ToolDispatchTarget,
+	ToolManifest,
+	ToolManifestEntry,
+} from '../lib/tools-types.js'
 
 /** V wire types the tool projection supports (openspec/specs/type-projection/reference.md surface:
  *  string/bool/ints/floats, []T, []u8→blob, map[string]T→record, time.Time→epoch,
@@ -408,22 +400,6 @@ export function emitToolBindings(entries: ToolManifestEntry[]): string {
  *  emitted approval table): unknown, mismatched, non-approved or expired
  *  op ids fail closed before the V fn runs, and executed op ids replay
  *  the stored result (lost-ack recovery, no re-execution). */
-export interface ToolDispatchTarget {
-	fn: string
-	argsStruct: string | null
-	fallible: boolean
-	/** True when declared `@[tool('side-effect')]` — needs backend approval. */
-	sideEffect?: boolean
-}
-
-export interface ToolDispatchModule {
-	/** Manifest mod path, e.g. `backend/reports`. */
-	mod: string
-	/** Staged dir, e.g. `backend` or `backend/reports`. */
-	dir: string
-	fns: ToolDispatchTarget[]
-}
-
 /** V import path for a staged dir (`backend` -> `backend`,
  *  `backend/reports` -> `backend.reports`). */
 export function toolImportPath(dir: string): string {

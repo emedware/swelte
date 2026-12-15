@@ -28,7 +28,20 @@ This is a standard Swelte project: `npm run build` builds its local application 
 | `@swelte/ai/anthropic` | `package/anthropic.js` | browser + node (fetch-injected) |
 | `@swelte/ai/package.json` | `package.json` | version introspection |
 
-Rule: `index.ts` (browser) must never import `node:*`. The tools plugin and the build-time generator values (`emitTool*`, `toolManifestFor`, `validateToolFn`, `selectTools`, `schemaHash`, `agentBridgeSrc`, …) live exclusively behind `@swelte/ai/tools` (node-only: vite plugin registration + `./build.js`). They are intentionally NOT re-exported from the index: `./tools.js` imports `./build.js` (node-only: `node:*` + the `@swelte/core/vite` plugin barrel), and the browser-safe index must never pull that chain into client bundles. The type-only `./build.js` exports in the index erase at compile time and are safe.
+Rule: `src/lib/index.ts` (browser) must never import `node:*` or `src/plugin/`
+sources. The tools plugin and the build-time generator values (`emitTool*`,
+`toolManifestFor`, `validateToolFn`, `selectTools`, `schemaHash`,
+`agentBridgeSrc`, …) live exclusively behind `@swelte/ai/tools` (node-only:
+`src/plugin/tools.ts` registration + `src/plugin/build.ts` generator). They
+are intentionally NOT re-exported from the index: `package/tools.js` imports
+`./build.js` (node-only: `node:*` + the `@swelte/core/vite` plugin barrel),
+and the browser-safe index must never pull that chain into client bundles.
+The shared contract types (`ToolManifest`, `ToolManifestEntry`,
+`ToolDispatchModule`, `ToolDispatchTarget`) live in browser-safe
+`src/lib/tools-types.ts`: the index re-exports them type-only (erased at
+compile time), `src/plugin/` imports them, and `package/tools.js`
+re-exports them type-only so consumers keep a single import. `tests/boundary.test.ts`
+rejects library imports of `src/plugin/` and `node:*`.
 
 ## Usage
 
@@ -65,7 +78,9 @@ Explicit `@[tool]` registration on backend V modules: `toolsPlugin` claims `tool
 ```
 src/lib/   envelope + capabilities (base) · adapters + openrouter/openai/anthropic ·
            sse framing · draft · trace · recorder · schema · boundary/media ·
-           tools (node-only re-export) · build (node-only generator) · version
+           tools-types (browser-safe shared tool contract types)
+src/plugin/  tools (node-only re-export: plugin registration + build helpers) ·
+             build (node-only generator: plugin factories + manifest/bindings/dispatcher/bridge)
 src/routes/  library dogfood (local demo, never published)
 v/agent.v    AI-owned QuickJS module (module agent_eval: budgets, failure taxonomy)
 c/           swelte_agent.{c,h} eval entry (fresh context, caps, binding dispatch, no I/O globals)

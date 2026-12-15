@@ -13,6 +13,7 @@ Keep the library independently consumable in browsers and the tools entry usable
 - Relocate tools.ts and build.ts together under src/plugin. A forwarding module in src/lib would retain the dependency this change removes.
 - Extract shared public type definitions into a neutral library module and re-export them from their existing entry points. Duplicating definitions would allow drift.
 - Compile plugin JavaScript and declarations as part of the AI package command alongside library output. Target the existing package/tools.js and package/tools.d.ts paths and resolve shared imports against packaged siblings. Prefer package-local compilation over adding a framework-wide packaging convention. Ensure export validation sees the combined output.
+- Delete `src/lib/version.ts` instead of moving it. No consumer reads it (unlike `core|qjs|mcp|ssr-qjs` versions that feed `--version` output — `ai` has no CLI), so the browser-safe duplicate serves no purpose; removal also drops its `sync-version.mjs` gate.
 
 ## Risks / Trade-offs
 
