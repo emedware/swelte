@@ -9,12 +9,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { RpcFn, SweltePlugin, SweltePluginDeclaration, VStruct } from '@swelte/core/vite'
 import { defineSweltePlugin } from '@swelte/core/vite'
 
-import type {
-	ToolDispatchModule,
-	ToolDispatchTarget,
-	ToolManifest,
-	ToolManifestEntry,
-} from '../lib/tools-types.js'
+import type { ToolDispatchModule, ToolManifest, ToolManifestEntry } from '../lib/tools-types.js'
 
 /** V wire types the tool projection supports (openspec/specs/type-projection/reference.md surface:
  *  string/bool/ints/floats, []T, []u8→blob, map[string]T→record, time.Time→epoch,

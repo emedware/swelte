@@ -14,6 +14,7 @@ export type { ToolDispatchModule, ToolDispatchTarget, ToolManifest, ToolManifest
 /** Plugin registration (vite config): `swelte({ plugins: [toolsPlugin] })`,
  *  plus `agentPlugin` for programmatic (agent-JS) calls. Node-only. */
 import { createAgentPlugin, createToolsPlugin } from './build.js'
+
 export { createAgentPlugin, createToolsPlugin }
 export const toolsPlugin = createToolsPlugin()
 export const agentPlugin = createAgentPlugin()

@@ -58,7 +58,25 @@ for await (const event of adapter.run('hello', { input: ['text'], output: ['text
 }
 ```
 
-Provider adapters take an injected `fetch` (tests) or read the key from the app server env (`openRouterFromEnv`, `openAiFromEnv`, `anthropicFromEnv` — never the browser or a bundle). Each adapter gates on `checkXFit` (model allowlist + text-only) and throws before any network on mismatch. Capability routing (`selectAdapter` + `routeAdapter`) picks the first covering adapter, filtered by latency/budget and sorted by latency, stable by name.
+Provider adapters take an injected `fetch` (tests) or read the key from the app server env (`openRouterFromEnv`, `openAiFromEnv`, `anthropicFromEnv` — never the browser or a bundle). Each adapter gates on `checkXFit` (model allowlist + text/tools) and throws before any network on mismatch. Tool deltas accumulate fragmented `arguments` shards per call id and emit one `tool.progress` event; provider-safe aliases (`shell_query`) map to the internal dotted name before dispatch. Upstream failures are sanitized (no credentials or raw bodies). Capability routing (`selectAdapter` + `routeAdapter`) picks the first covering adapter, filtered by latency/budget and sorted by latency, stable by name.
+
+### Session transport (browser-safe)
+
+```ts
+import { AiHostLifecycle, submitSession } from '@swelte/ai'
+
+const registry = [
+	{ modelId: 'or-m', adapter: 'openrouter', displayName: 'OR', nativeTools: true, supportsCredits: false },
+]
+for await (const event of submitSession(
+	{ runId: 'r1', adapter: 'openrouter', model: 'or-m', prompt: 'hello', allowedTools: [] },
+	{ registry, apiKey: process.env.OPENROUTER_API_KEY! },
+)) {
+	if (event.envelope.kind === 'terminal') break
+}
+```
+
+One unchanged request shape across deterministic, OpenRouter, OpenAI and Anthropic: the server registry resolves the adapter and base URL — a client never supplies upstream endpoints or credentials. `listSessionModels` filters the registry with no upstream call; `getSessionCredits` returns `unsupported` without a request where unconfigured. Host selection, dispatch and approval callbacks wire through `AiHostCallbacks`; `AiHostLifecycle` parks waiting operations by caller + op id, serializes Stop vs decide, replays receipts once and rejects stale callbacks. Cancellation yields at most one `cancelled` terminal with no dispatch after Stop.
 
 ### Tools plugin (node-only, `vite.config.ts`)
 
@@ -78,11 +96,14 @@ Explicit `@[tool]` registration on backend V modules: `toolsPlugin` claims `tool
 ```
 src/lib/   envelope + capabilities (base) · adapters + openrouter/openai/anthropic ·
            sse framing · draft · trace · recorder · schema · boundary/media ·
-           tools-types (browser-safe shared tool contract types)
+           tools-types (browser-safe shared tool contract types) ·
+           session (typed transport: submit/list/credits + host lifecycle)
 src/plugin/  tools (node-only re-export: plugin registration + build helpers) ·
              build (node-only generator: plugin factories + manifest/bindings/dispatcher/bridge)
 src/routes/  library dogfood (local demo, never published)
 v/agent.v    AI-owned QuickJS module (module agent_eval: budgets, failure taxonomy)
+v/session.v  AI-owned session module (module ai_session: events, registry,
+             tool wire shapes, host lifecycle — no QuickJS, ordinary text clients)
 c/           swelte_agent.{c,h} eval entry (fresh context, caps, binding dispatch, no I/O globals)
 ```
 

@@ -33,18 +33,27 @@ export interface OpenAiRunOptions {
 	signal?: AbortSignal
 }
 
-/** Responses-SSE event: text delta, completion, or stored-usage report. */
+/** Responses-SSE event: text delta, function call, completion, or stored-usage report. */
 export interface OpenAiStreamEvent {
 	type?: string
 	delta?: string
+	name?: string
+	arguments?: string
+	call_id?: string
 	response?: { usage?: { input_tokens?: number; output_tokens?: number } }
+	output?: {
+		type?: string
+		call_id?: string
+		name?: string
+		arguments?: string
+	}[]
 }
 
 export const OPENAI_CAPS: AdapterCaps = {
 	input: { modalities: ['text'], encodings: ['utf-8'], duplex: false, stream: false },
 	output: { modalities: ['text'], encodings: ['utf-8'], duplex: false, stream: true },
 	structuredOutput: false,
-	toolCalls: false,
+	toolCalls: true,
 	usageReporting: true,
 	cancellation: true,
 }
@@ -58,7 +67,6 @@ export function checkOpenAiFit(
 		return `openai: model ${config.model} not in allowlist`
 	const need = [...requirements.input, ...requirements.output]
 	if (need.some((m) => m !== 'text')) return 'openai: text-only adapter, run needs more'
-	if (requirements.toolCalls) return 'openai: adapter does not support tool calls'
 	if (requirements.structuredOutput) return 'openai: adapter does not support structured output'
 	return null
 }
@@ -101,6 +109,42 @@ async function* sseLines(res: Response, signal?: AbortSignal): AsyncGenerator<st
 			return
 		}
 	}
+}
+
+/** Map a provider-safe alias to the internal dotted tool name. */
+export function mapOpenAiAlias(alias: string): string {
+	const table: Record<string, string> = {
+		shell_query: 'backend.shell_tools.tool_shell_query',
+		shell_read_output: 'backend.shell_tools.tool_shell_read_output',
+		shell_top_commands: 'backend.shell_tools.tool_top_commands',
+		shell_exec: 'backend.shell_tools.tool_shell_exec',
+		shell_send_input: 'backend.shell_tools.tool_shell_send_input',
+		shell_browse: 'backend.shell_tools.tool_shell_browse',
+	}
+	if (table[alias]) return table[alias]
+	if (alias.startsWith('tool_shell_') || alias.startsWith('backend.')) return alias
+	return alias
+}
+
+/** Sanitize an upstream failure: no credentials or raw bodies. */
+export function sanitizeOpenAiError(raw: string): string {
+	let out = raw.trim() === '' ? 'upstream failure' : raw.trim()
+	for (const marker of ['bearer ', 'sk-', 'api_key']) {
+		let idx = out.toLowerCase().indexOf(marker)
+		while (idx >= 0) {
+			const start = idx + marker.length
+			let end = start
+			while (end < out.length && ![' ', '"', "'", '\n', ';'].includes(out[end])) end++
+			if (end > start) out = `${out.slice(0, start)}[redacted]${out.slice(end)}`
+			idx = out.toLowerCase().indexOf(marker, idx + marker.length)
+		}
+	}
+	if (out.length > 512) out = `${out.slice(0, 509)}...`
+	return out
+}
+
+function sanitizeUpstreamError(raw: string): string {
+	return sanitizeOpenAiError(raw)
 }
 
 export class OpenAiAdapter implements AiAdapter {
@@ -154,10 +198,18 @@ export class OpenAiAdapter implements AiAdapter {
 				signal: opts.signal,
 			}
 		)
-		if (!res.ok) throw new Error(`openai: HTTP ${res.status}`)
+		if (!res.ok) {
+			const body = await res.text().catch(() => '')
+			throw new Error(
+				sanitizeUpstreamError(`openai: HTTP ${res.status}${body ? ` ${body.slice(0, 200)}` : ''}`)
+			)
+		}
 		let usage: ProviderUsage | undefined
 		let terminal: RunTerminalReason = 'completed'
 		try {
+			// Fragmented function calls: partial `arguments` shards keyed by
+			// call id accumulate until the `function_call` item closes.
+			const toolArgs = new Map<string, { name: string; args: string }>()
 			for await (const line of sseLines(res, opts.signal)) {
 				if (!line.startsWith('data:')) continue
 				const data = line.slice(5).trim()
@@ -176,6 +228,49 @@ export class OpenAiAdapter implements AiAdapter {
 					yield {
 						envelope: { runId, outputId, kind: 'text.delta', seq },
 						payload: { text: ev.delta },
+					}
+				}
+				const outputs = ev.output ?? []
+				for (const item of outputs) {
+					if (item.type !== 'function_call' || !item.name) continue
+					const key = item.call_id ?? item.name
+					const cur = toolArgs.get(key) ?? { name: item.name, args: '' }
+					cur.name = item.name
+					if (typeof item.arguments === 'string') cur.args += item.arguments
+					toolArgs.set(key, cur)
+					if (ev.type === 'response.output_item.done' || ev.type === 'response.completed') {
+						toolArgs.delete(key)
+						seq += 1
+						const tool = mapOpenAiAlias(cur.name)
+						trace({
+							runId,
+							outputId,
+							seq,
+							kind: 'tool.progress',
+							tool: { name: tool, decision: 'allowed' },
+						})
+						yield {
+							envelope: { runId, outputId, kind: 'tool.progress', seq },
+							payload: { tool: { name: tool }, args: cur.args, callId: key },
+						}
+					}
+				}
+				// Flat call event (non-streamed): single function_call object.
+				if ((ev.type === 'response.function_call' || ev.type === 'function_call') && ev.name) {
+					const key = ev.call_id ?? ev.name
+					const args = typeof ev.arguments === 'string' ? ev.arguments : ''
+					seq += 1
+					const tool = mapOpenAiAlias(ev.name)
+					trace({
+						runId,
+						outputId,
+						seq,
+						kind: 'tool.progress',
+						tool: { name: tool, decision: 'allowed' },
+					})
+					yield {
+						envelope: { runId, outputId, kind: 'tool.progress', seq },
+						payload: { tool: { name: tool }, args, callId: key },
 					}
 				}
 				if (ev.type === 'response.failed' || ev.type === 'response.incomplete') terminal = 'failed'

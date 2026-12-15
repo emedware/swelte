@@ -15,23 +15,6 @@ export {
 } from './anthropic.js'
 export type { MediaAssetRef, MediaEventPayload, MediaTrackRef } from './boundary.js'
 export { isTrackPayload } from './boundary.js'
-// NOTE: the plugin entry points (`toolsPlugin`, `agentPlugin`,
-// `createToolsPlugin`, `createAgentPlugin`) and the build-time generator
-// values (`emitTool*`, `toolManifestFor`, `validateToolFn`, `selectTools`,
-// `schemaHash`, `agentBridgeSrc`, …) live exclusively behind the
-// `@swelte/ai/tools` subpath (node-only: vite plugin registration +
-// `../plugin/build.js`). They are intentionally NOT re-exported here: the
-// plugin tree imports `node:*` + the `@swelte/core/vite` plugin barrel, and
-// this browser-safe index must never pull that chain into client bundles —
-// Rollup retains the module-scope plugin instantiation and its toolchain
-// chain, breaking browser builds. The type-only contract re-exports below
-// come from the browser-safe `tools-types.ts` and erase at compile time.
-export type {
-	ToolDispatchModule,
-	ToolDispatchTarget,
-	ToolManifest,
-	ToolManifestEntry,
-} from './tools-types.js'
 export type {
 	AdapterCaps,
 	AdapterSelection,
@@ -82,7 +65,45 @@ export type {
 	WireStruct,
 } from './schema.js'
 export { generateSchema, schemaId } from './schema.js'
+export type {
+	AiDecision,
+	AiHostCallbacks,
+	AiOpReceipt,
+	AiPendingOp,
+	AiRegistryEntry,
+	AiSessionAdapterKind,
+	AiSessionConfig,
+	AiSessionRequest,
+	AiTerminalReason as AiSessionTerminalReason,
+	AiTransportOp,
+} from './session.js'
+export {
+	AiHostLifecycle,
+	AiRunCanceller,
+	getSessionCredits,
+	listSessionModels,
+	mapAlias,
+	sanitizeSessionError,
+	submitSession,
+} from './session.js'
 export type { WireEvent } from './sse.js'
 export { createSseParser, decodeSseEvent, encodeSseEvent } from './sse.js'
+// NOTE: the plugin entry points (`toolsPlugin`, `agentPlugin`,
+// `createToolsPlugin`, `createAgentPlugin`) and the build-time generator
+// values (`emitTool*`, `toolManifestFor`, `validateToolFn`, `selectTools`,
+// `schemaHash`, `agentBridgeSrc`, …) live exclusively behind the
+// `@swelte/ai/tools` subpath (node-only: vite plugin registration +
+// `../plugin/build.js`). They are intentionally NOT re-exported here: the
+// plugin tree imports `node:*` + the `@swelte/core/vite` plugin barrel, and
+// this browser-safe index must never pull that chain into client bundles —
+// Rollup retains the module-scope plugin instantiation and its toolchain
+// chain, breaking browser builds. The type-only contract re-exports below
+// come from the browser-safe `tools-types.ts` and erase at compile time.
+export type {
+	ToolDispatchModule,
+	ToolDispatchTarget,
+	ToolManifest,
+	ToolManifestEntry,
+} from './tools-types.js'
 export type { CostEstimate, PriceTable, ProviderUsage, TraceEvent, TraceSink } from './trace.js'
 export { createMemorySink, estimateCost } from './trace.js'

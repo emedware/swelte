@@ -29,7 +29,7 @@ describe('openrouter adapter', () => {
 			/allowlist/
 		)
 		assert.ok(checkOpenRouterFit({ input: ['video'], output: ['text'] }, { model: 'm' }))
-		assert.ok(checkOpenRouterFit({ ...REQ, toolCalls: true }, { model: 'm' }))
+		assert.equal(checkOpenRouterFit({ ...REQ, toolCalls: true }, { model: 'm' }), null)
 		assert.equal(checkOpenRouterFit(REQ, { model: 'm', allowlist: ['m'] }), null)
 	})
 	it('streams deltas + usage + terminal from SSE', async () => {

@@ -37,16 +37,17 @@ export interface AnthropicRunOptions {
 /** Native Messages SSE event subset used here. */
 export interface AnthropicStreamEvent {
 	type?: string
-	delta?: { type?: string; text?: string }
+	delta?: { type?: string; text?: string; partial_json?: string }
 	usage?: { input_tokens?: number; output_tokens?: number }
 	message?: { usage?: { input_tokens?: number; output_tokens?: number } }
+	content_block?: { type?: string; id?: string; name?: string; input?: unknown }
 }
 
 export const ANTHROPIC_CAPS: AdapterCaps = {
 	input: { modalities: ['text'], encodings: ['utf-8'], duplex: false, stream: false },
 	output: { modalities: ['text'], encodings: ['utf-8'], duplex: false, stream: true },
 	structuredOutput: false,
-	toolCalls: false,
+	toolCalls: true,
 	usageReporting: true,
 	cancellation: true,
 }
@@ -60,7 +61,6 @@ export function checkAnthropicFit(
 		return `anthropic: model ${config.model} not in allowlist`
 	const need = [...requirements.input, ...requirements.output]
 	if (need.some((m) => m !== 'text')) return 'anthropic: text-only adapter, run needs more'
-	if (requirements.toolCalls) return 'anthropic: adapter does not support tool calls'
 	if (requirements.structuredOutput) return 'anthropic: adapter does not support structured output'
 	return null
 }
@@ -148,11 +148,21 @@ export class AnthropicAdapter implements AiAdapter {
 				signal: opts.signal,
 			}
 		)
-		if (!res.ok) throw new Error(`anthropic: HTTP ${res.status}`)
+		if (!res.ok) {
+			const body = await res.text().catch(() => '')
+			throw new Error(
+				sanitizeAnthropicError(
+					`anthropic: HTTP ${res.status}${body ? ` ${body.slice(0, 200)}` : ''}`
+				)
+			)
+		}
 		let usage: ProviderUsage | undefined
 		let terminal: RunTerminalReason = 'completed'
 		try {
 			let event = ''
+			// Fragmented tool_use blocks: partial_json shards accumulate per
+			// block id until `content_block_stop` closes the call.
+			const toolArgs = new Map<string, { name: string; args: string }>()
 			for await (const line of sseLines(res, opts.signal)) {
 				if (line.startsWith('event:')) {
 					event = line.slice(6).trim()
@@ -169,6 +179,41 @@ export class AnthropicAdapter implements AiAdapter {
 				const u = toUsage(parsed)
 				if (u) usage = { ...usage, ...u }
 				const kind = parsed.type ?? event
+				if (
+					kind === 'content_block_start' &&
+					parsed.content_block?.type === 'tool_use' &&
+					parsed.content_block.name
+				) {
+					const key = parsed.content_block.id ?? parsed.content_block.name
+					toolArgs.set(key, { name: parsed.content_block.name, args: '' })
+				}
+				if (kind === 'content_block_delta' && parsed.delta?.partial_json) {
+					const key = [...toolArgs.keys()].at(-1)
+					if (key) {
+						const cur = toolArgs.get(key)
+						if (cur) cur.args += parsed.delta.partial_json
+					}
+				}
+				if (kind === 'content_block_stop') {
+					const key = [...toolArgs.keys()].at(-1)
+					const cur = key ? toolArgs.get(key) : undefined
+					if (key && cur) {
+						toolArgs.delete(key)
+						seq += 1
+						const tool = mapAnthropicAlias(cur.name)
+						trace({
+							runId,
+							outputId,
+							seq,
+							kind: 'tool.progress',
+							tool: { name: tool, decision: 'allowed' },
+						})
+						yield {
+							envelope: { runId, outputId, kind: 'tool.progress', seq },
+							payload: { tool: { name: tool }, args: cur.args, callId: key },
+						}
+					}
+				}
 				if (kind === 'content_block_delta' && parsed.delta?.text) {
 					seq += 1
 					trace({ runId, outputId, seq, kind: 'text.delta', usage })
@@ -211,6 +256,38 @@ export function anthropicFromEnv(
 	if (!key) throw new Error(`anthropic: missing ${name} (server env only)`)
 	const { keyEnv: _ignored, ...rest } = opts
 	return new AnthropicAdapter({ ...rest, apiKey: key })
+}
+
+/** Map a provider-safe alias to the internal dotted tool name. */
+export function mapAnthropicAlias(alias: string): string {
+	const table: Record<string, string> = {
+		shell_query: 'backend.shell_tools.tool_shell_query',
+		shell_read_output: 'backend.shell_tools.tool_shell_read_output',
+		shell_top_commands: 'backend.shell_tools.tool_top_commands',
+		shell_exec: 'backend.shell_tools.tool_shell_exec',
+		shell_send_input: 'backend.shell_tools.tool_shell_send_input',
+		shell_browse: 'backend.shell_tools.tool_shell_browse',
+	}
+	if (table[alias]) return table[alias]
+	if (alias.startsWith('tool_shell_') || alias.startsWith('backend.')) return alias
+	return alias
+}
+
+/** Sanitize an upstream failure: no credentials or raw bodies. */
+export function sanitizeAnthropicError(raw: string): string {
+	let out = raw.trim() === '' ? 'upstream failure' : raw.trim()
+	for (const marker of ['bearer ', 'sk-', 'api_key', 'x-api-key']) {
+		let idx = out.toLowerCase().indexOf(marker)
+		while (idx >= 0) {
+			const start = idx + marker.length
+			let end = start
+			while (end < out.length && ![' ', '"', "'", '\n', ';', ':'].includes(out[end])) end++
+			if (end > start) out = `${out.slice(0, start)}[redacted]${out.slice(end)}`
+			idx = out.toLowerCase().indexOf(marker, idx + marker.length)
+		}
+	}
+	if (out.length > 512) out = `${out.slice(0, 509)}...`
+	return out
 }
 
 function assertModel(config: AnthropicConfig): void {
