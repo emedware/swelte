@@ -8,11 +8,12 @@ import {
 	roomsPlugin,
 	validateRoomSseFn,
 	validateRoomWsFn,
+	validateRoomWsbinFn,
 } from '../src/rooms.js'
 
 describe('rooms contracts (explicit room-hub plugin)', () => {
-	it('rooms plugin claims ws + sse (Plus-owned), stages the hub', () => {
-		assert.deepEqual([...roomsPlugin.attrs].sort(), ['sse', 'ws'])
+	it('rooms plugin claims ws + wsbin + sse (Plus-owned), stages the hub', () => {
+		assert.deepEqual([...roomsPlugin.attrs].sort(), ['sse', 'ws', 'wsbin'])
 		assert.equal(roomsPlugin.configKey, 'rooms')
 		assert.ok(roomsPlugin.validate, 'roomsPlugin needs validate')
 		const incs = roomsPlugin.includes?.() ?? []
@@ -50,6 +51,53 @@ describe('rooms contracts (explicit room-hub plugin)', () => {
 		assert.ok(ws.includes('pub fn ws_accept_key('))
 		assert.ok(ws.includes('258EAFA5-E914-47DA-95CA-C5AB0DC85B11'), 'websocket GUID')
 		assert.ok(ws.includes('pub fn ws_write_text('))
+		assert.ok(ws.includes('pub fn ws_write_binary('), 'binary write ships')
+		assert.ok(ws.includes('pub fn ws_read_binary_frame_timeout('), 'binary read ships')
+		assert.ok(ws.includes('ws_max_inbound_bytes'), 'ingress cap ships')
+		assert.ok(!ws.includes('binary frames unsupported (text only)') || ws.includes('want_binary'), 'binary accepted on the binary path only')
+		// Generic half-close token (streaming spec): bare token, no media semantics.
+		assert.ok(ws.includes("pub const ws_half_close_token = 'half-close'"), 'half-close token ships')
+		assert.ok(!ws.includes('upload_finished'), 'no media-era token name remains')
+	})
+
+	it('validateRoomWsbinFn accepts the binary tail, rejects the rest', () => {
+		const good = {
+			name: 'bin',
+			params: [
+				{ name: 'req', vtype: 'SwelteRequest' },
+				{ name: 'sub', vtype: 'fn (string) chan string' },
+				{ name: 'inbin', vtype: 'chan []u8' },
+				{ name: 'emitbin', vtype: 'fn ([]u8) bool' },
+			],
+			vret: 'void',
+		}
+		validateRoomWsbinFn('r/api/bin.v', good)
+		assert.throws(() => validateRoomWsbinFn('r/api/bin.v', { ...good, vret: 'string' }), /must return void/)
+		assert.throws(() => validateRoomWsbinFn('r/api/bin.v', { ...good, qualifier: 'q' }), /takes no qualifier/)
+		assert.throws(
+			() =>
+				validateRoomWsbinFn('r/api/bin.v', {
+					name: 's',
+					params: [{ name: 'req', vtype: 'SwelteRequest' }],
+					vret: 'void',
+				}),
+			/needs trailing/
+		)
+		// Text tail is not a binary tail.
+		assert.throws(
+			() =>
+				validateRoomWsbinFn('r/api/bin.v', {
+					name: 's',
+					params: [
+						{ name: 'req', vtype: 'SwelteRequest' },
+						{ name: 'sub', vtype: 'fn (string) chan string' },
+						{ name: 'recv', vtype: 'chan string' },
+						{ name: 'emit', vtype: 'fn (string) bool' },
+					],
+					vret: 'void',
+				}),
+			/needs trailing/
+		)
 	})
 
 	it('validateRoomWsFn accepts the socket tail, rejects the rest', () => {

@@ -4,7 +4,10 @@
 // drain-blocked-write | cancel-vs-close-race | final-error-failed |
 // detach | failure-race | file | malformed | malformed-truncated |
 // malformed-count | malformed-version | malformed-trailing | oversize |
-// bounded-replay | file-failure | file-cancel | upload-transcript.
+// bounded-replay | file-failure | file-cancel | upload-transcript |
+// envelope-vectors | envelope-bad-version | envelope-oversize |
+// queue-required | queue-concurrent-budget | fanout-slow-preview |
+// fanout-unpausable.
 // Each mode asserts and prints ok.
 module main
 
@@ -767,6 +770,203 @@ fn main() {
 		'file-failure' { mode_file_failure() }
 		'file-cancel' { mode_file_cancel() }
 		'upload-transcript' { mode_upload_transcript() }
+		'envelope-vectors' { mode_envelope_vectors() }
+		'envelope-bad-version' { mode_envelope_bad() }
+		'envelope-oversize' { mode_envelope_oversize() }
+		'queue-required' { mode_queue_required() }
+		'queue-concurrent-budget' { mode_queue_concurrent_budget() }
+		'fanout-slow-preview' { mode_fanout_slow_preview() }
+		'fanout-unpausable' { mode_fanout_unpausable() }
 		else { panic('unknown mode: ${mode}') }
 	}
+}
+
+// ---- Remote envelope / queue / fan-out (add-media-remote-streams) ----
+
+fn hex_bytes(s string) []u8 {
+	mut out := []u8{}
+	for i in 0 .. s.len / 2 {
+		hi := s[i * 2..i * 2 + 1]
+		lo := s[i * 2 + 1..i * 2 + 2]
+		out << u8(16 * hex_val(hi[0]) + hex_val(lo[0]))
+	}
+	return out
+}
+
+fn hex_val(c u8) int {
+	if c >= `0` && c <= `9` { return int(c - `0`) }
+	if c >= `a` && c <= `f` { return int(c - `a`) + 10 }
+	if c >= `A` && c <= `F` { return int(c - `A`) + 10 }
+	return 0
+}
+
+fn mode_envelope_vectors() {
+	// Byte-exact vectors shared with the TS codec (tests/envelope-vectors.json).
+	vectors := [
+		['mic-1', '0', '0', '1', '0', '68656c6c6f', '010105006d69632d310000000000000000000000000500000068656c6c6f'],
+		['audio.webm-2', '4294967295', '1700000000000', '0', '1', '000102fffe', '01020c00617564696f2e7765626d2d32ffffffff0068e5cf8b01000005000000000102fffe'],
+		['t', '7', '20', '0', '0', '', '010001007407000000140000000000000000000000'],
+	]
+	for v in vectors {
+		frame := media.RemoteFrame{
+			track_id:      v[0]
+			seq:           v[1].i64()
+			timestamp:     v[2].i64()
+			keyframe:      v[3] == '1'
+			discontinuity: v[4] == '1'
+			payload:       hex_bytes(v[5])
+		}
+		enc := media.encode_remote_frame(frame, 1024 * 1024) or { panic(err.msg()) }
+		want := hex_bytes(v[6])
+		expect(enc.len == want.len, 'vector len ${enc.len} != ${want.len}')
+		for i in 0 .. want.len {
+			expect(enc[i] == want[i], 'vector byte ${i}: ${enc[i]} != ${want[i]}')
+		}
+		dec := media.decode_remote_frame(want, 1024 * 1024) or { panic(err.msg()) }
+		expect(dec.track_id == frame.track_id && dec.seq == frame.seq && dec.timestamp == frame.timestamp
+			&& dec.keyframe == frame.keyframe && dec.discontinuity == frame.discontinuity
+			&& dec.payload.len == frame.payload.len, 'vector decode ${dec}')
+	}
+	println('envelope-vectors ok')
+}
+
+fn mode_envelope_bad() {
+	frame := media.RemoteFrame{track_id: 'mic', seq: 1, timestamp: 2, payload: 'x'.bytes()}
+	good := media.encode_remote_frame(frame, 1024) or { panic(err.msg()) }
+	mut bad := good.clone()
+	bad[0] = 99
+	_ = media.decode_remote_frame(bad, 1024) or {
+		expect(err.msg().contains('unsupported envelope version'), err.msg())
+		println('envelope-bad-version ok')
+		return
+	}
+	panic('bad version must reject')
+}
+
+fn mode_envelope_oversize() {
+	// Declared length patched past the negotiated cap: reject from the
+	// declared length, before copying/delivering.
+	frame := media.RemoteFrame{track_id: 'mic', seq: 1, timestamp: 0, payload: []u8{len: 100}}
+	mut bytes := media.encode_remote_frame(frame, 1024) or { panic(err.msg()) }
+	len_off := 2 + 2 + 3 + 4 + 8
+	mut big := u32(2 * 1024 * 1024)
+	for i in 0 .. 4 {
+		bytes[len_off + i] = u8(big & 0xff)
+		big >>= 8
+	}
+	_ = media.decode_remote_frame(bytes, 1024) or {
+		expect(err.msg().contains('limit-exceeded'), err.msg())
+		println('envelope-oversize ok')
+		return
+	}
+	panic('oversize declared length must reject')
+}
+
+fn mode_queue_required() {
+	fmt := media.audio_format('mic', 'audio/webm;codecs=opus', 48000, 1) or { panic(err.msg()) }
+	mut q := media.new_byte_queue(fmt, 'required', 50, 8) or { panic(err.msg()) }
+	cancel := chan bool{}
+	ok, werr := q.offer(media.Sample{track_id: 'mic', seq: 1, timestamp: 0, payload: []u8{len: 50}}, cancel)
+	expect(ok && werr == '', 'first offer: ${werr}')
+	_ = q.try_offer(media.Sample{track_id: 'mic', seq: 2, timestamp: 0, payload: []u8{len: 10}}) or {
+		panic(err.msg())
+	}
+	// Full: try_offer returns false (no silent drop counted for required).
+	st := q.stats()
+	expect(st.depth_bytes == 50 && st.enqueued == 1 && st.dropped == 0, '${st}')
+	// Over-budget single sample fails explicitly.
+	_ = q.try_offer(media.Sample{track_id: 'mic', seq: 3, timestamp: 0, payload: []u8{len: 51}}) or {
+		expect(err.msg().contains('limit-exceeded'), err.msg())
+		println('queue-required ok')
+		return
+	}
+	panic('over-budget required sample must fail')
+}
+
+// Concurrent producers against ONE producer-serialized queue would
+// still race the budget check if the reservation were not held across
+// the channel send. FanOut.write is single-producer, so drive
+// try_offer from several goroutines directly: the observed
+// max_depth_bytes must NEVER exceed max_bytes, and
+// enqueued + dropped must equal total attempts (nothing vanishes).
+fn mode_queue_concurrent_budget() {
+	fmt := media.audio_format('mic', 'audio/webm;codecs=opus', 48000, 1) or { panic(err.msg()) }
+	// Budget 100, frame 10 → at most 10 staged at any instant.
+	mut q := media.new_byte_queue(fmt, 'best-effort', 100, 64) or { panic(err.msg()) }
+	producers := 8
+	per_producer := 200
+	done := chan bool{cap: producers}
+	for p in 0 .. producers {
+		spawn fn [mut q, p, per_producer, done] () {
+			for i in 0 .. per_producer {
+				_ = q.try_offer(media.Sample{
+					track_id:  'mic'
+					seq:       p * 1000 + i
+					timestamp: i * 20
+					payload:   []u8{len: 10}
+				}) or { false }
+			}
+			done <- true
+		}()
+	}
+	// Join ALL producers before closing/draining/asserting, so no
+	// late offer can land after the stats snapshot.
+	for _ in 0 .. producers {
+		<-done
+	}
+	q.close()
+	cancel := chan bool{}
+	mut drained := 0
+	for {
+		r := q.take(cancel)
+		if !r.has {
+			break
+		}
+		drained++
+	}
+	st := q.stats()
+	expect(st.max_depth_bytes <= 100, 'max_depth_bytes ${st.max_depth_bytes} exceeds budget 100')
+	expect(st.enqueued + st.dropped == producers * per_producer,
+		'enqueued ${st.enqueued} + dropped ${st.dropped} != ${producers * per_producer} attempts')
+	expect(drained == int(st.enqueued), 'drained ${drained} != enqueued ${st.enqueued}')
+	println('queue-concurrent-budget ok')
+}
+
+fn mode_fanout_slow_preview() {
+	fmt := media.audio_format('mic', 'audio/webm;codecs=opus', 48000, 1) or { panic(err.msg()) }
+	file_q := media.new_byte_queue(fmt, 'required', 1 << 20, 16) or { panic(err.msg()) }
+	preview_q := media.new_byte_queue(fmt, 'best-effort', 30, 16) or { panic(err.msg()) }
+	mut fan := media.new_fanout_sink(fmt, [
+		media.FanOutBranch{name: 'file', queue: file_q},
+		media.FanOutBranch{name: 'preview', queue: preview_q},
+	])
+	cancel := chan bool{}
+	for i in 1 .. 11 {
+		w := fan.write(media.Sample{track_id: 'mic', seq: i, timestamp: i * 20, payload: []u8{len: 10}}, cancel)
+		expect(w.accepted && w.err == '', 'publish ${i}: ${w}')
+	}
+	fst := fan.branch_stats('file')
+	pst := fan.branch_stats('preview')
+	expect(fst.enqueued == 10 && fst.dropped == 0, 'file ${fst}')
+	expect(pst.enqueued == 3 && pst.dropped == 7 && pst.depth_bytes == 30, 'preview ${pst}')
+	// Viewer disconnect: detach preview; required recording continues.
+	expect(fan.detach_branch('preview'), 'detach preview')
+	w := fan.write(media.Sample{track_id: 'mic', seq: 11, timestamp: 220, payload: []u8{len: 10}}, cancel)
+	expect(w.accepted, 'publish after detach: ${w}')
+	expect(fan.branch_stats('file').enqueued == 11, 'file after detach')
+	println('fanout-slow-preview ok')
+}
+
+fn mode_fanout_unpausable() {
+	fmt := media.audio_format('mic', 'audio/webm;codecs=opus', 48000, 1) or { panic(err.msg()) }
+	file_q := media.new_byte_queue(fmt, 'required', 20, 4) or { panic(err.msg()) }
+	mut fan := media.new_fanout_sink(fmt, [media.FanOutBranch{name: 'file', queue: file_q}])
+	fan.set_pausable(false)
+	cancel := chan bool{}
+	w := fan.write(media.Sample{track_id: 'mic', seq: 1, timestamp: 0, payload: []u8{len: 20}}, cancel)
+	expect(w.accepted, 'first: ${w}')
+	w2 := fan.write(media.Sample{track_id: 'mic', seq: 2, timestamp: 20, payload: []u8{len: 20}}, cancel)
+	expect(w2.err != '' && fan.failure() == 'file', 'unpausable failure: ${w2} failure=${fan.failure()}')
+	expect(fan.branch_stats('file').dropped == 0, 'no silent drop counted')
+	println('fanout-unpausable ok')
 }

@@ -362,11 +362,13 @@ export async function collectDiagnostics(
 					for (const p of fn.params) {
 						// Harness-injected tails (room-mode SSE + WS): the
 						// harness supplies them; never user-facing types.
-						if (fn.attr === 'sse' || fn.attr === 'ws') {
+						if (fn.attr === 'sse' || fn.attr === 'ws' || fn.attr === 'wsbin') {
 							const tail2 =
 								/^fn\s*\(\s*string\s*\)(\s*bool)?$/.test(p.vtype.trim()) ||
 								/^fn\s*\(\s*string\s*\)\s*chan\s+string$/.test(p.vtype.trim()) ||
-								/^chan\s+string$/.test(p.vtype.trim())
+								/^chan\s+string$/.test(p.vtype.trim()) ||
+								/^fn\s*\(\s*\[\]\s*u8\s*\)\s*bool$/.test(p.vtype.trim()) ||
+								/^chan\s*\[\]\s*u8$/.test(p.vtype.trim())
 							if (tail2 && fn.params.indexOf(p) >= fn.params.length - 3) continue
 						}
 						if (p.tstype === 'unknown')

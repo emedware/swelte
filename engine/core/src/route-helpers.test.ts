@@ -557,4 +557,46 @@ describe('route helpers', () => {
 		assert.ok(env.includes('swelte_finish(req, result)'))
 		assert.ok(!env.includes('json.encode(frag_0)'))
 	})
+
+	it('@[wsbin]: stub is a WS URL builder, never a fetch stub (streaming spec)', () => {
+		const wsbinFn = {
+			name: 'relay',
+			qualifier: '',
+			attr: 'wsbin',
+			params: [
+				{ name: 'req', vtype: 'SwelteRequest', tstype: 'unknown' },
+				{ name: 'inbin', vtype: 'chan []u8', tstype: 'unknown' },
+				{ name: 'emitbin', vtype: 'fn ([]u8) bool', tstype: 'unknown' },
+			],
+			vret: 'void',
+			tsret: 'unknown',
+			fallible: false,
+		} as never
+		const stub = jsFetchFor('/api/relay', [wsbinFn])
+		// URL builder imported and used; the FN BODY never fetches
+		// (the header import line always names __swelteFetch — assert
+		// on the body, not the import).
+		assert.ok(stub.includes('__swelteWsUrl'), stub)
+		assert.ok(stub.includes('export function relay'), stub)
+		assert.ok(!/export function relay[\s\S]*?__swelteFetch\(/.test(stub), stub)
+		// Dynamic-route variant uses the arg-stripping form.
+		const dynStub = jsFetchFor('/api/[id]', [wsbinFn])
+		assert.ok(dynStub.includes('__swelteWsUrl(__swelteUrl(args)'), dynStub)
+		assert.ok(!/export function relay[\s\S]*?__swelteFetch\(/.test(dynStub), dynStub)
+	})
+
+	it('@[ws] text stub unchanged: URL builder, no fetch (regression)', () => {
+		const wsFn = {
+			name: 'echo',
+			qualifier: '',
+			attr: 'ws',
+			params: [],
+			vret: 'void',
+			tsret: 'unknown',
+			fallible: false,
+		} as never
+		const stub = jsFetchFor('/chat', [wsFn])
+		assert.ok(stub.includes('__swelteWsUrl'), stub)
+		assert.ok(!/export function echo[\s\S]*?__swelteFetch\(/.test(stub), stub)
+	})
 })

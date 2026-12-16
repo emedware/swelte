@@ -7,7 +7,6 @@ import time
 #include <unistd.h>
 
 fn C.fsync(fd int) int
-fn C.open(path &u8, flags int) int
 
 // fsync_file flushes a file's data + metadata to storage (POSIX). Used
 // before the atomic rename so a committed recording survives a crash,
@@ -27,11 +26,9 @@ fn fsync_file(f &os.File) string {
 // durable. Best-effort: '' on success, message on failure.
 fn fsync_dir(path string) string {
 	dir := os.dir(path)
-	fd := C.open(dir.str, 0o2000000) // O_RDONLY on Linux/POSIX
-	if fd < 0 {
-		return 'cannot open directory for fsync: ${dir}'
-	}
-	defer { C.close(fd) }
+	mut f := os.open(dir) or { return 'cannot open directory for fsync: ${dir}' }
+	fd := unsafe { f.fd }
+	defer { f.close() }
 	if C.fsync(fd) != 0 {
 		return 'directory fsync failed: ${dir}'
 	}

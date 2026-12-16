@@ -12,6 +12,8 @@ import { defineSweltePlugin } from '@swelte/core/vite'
 
 const EMIT_RE = /^fn\s*\(\s*string\s*\)(\s*bool)?$/
 const SUB_RE = /^fn\s*\(\s*string\s*\)\s*chan\s+string$/
+const EMITBIN_RE = /^fn\s*\(\s*\[\]\s*u8\s*\)\s*bool$/
+const RECVBIN_RE = /^chan\s*\[\]\s*u8$/
 
 function tailKind(params: { vtype: string }[]): 'emit' | 'room' | 'socket' | null {
 	if (!params.length) return null
@@ -68,6 +70,48 @@ export function validateRoomSseFn(
 				`[swelte] ${rel}: @[sse] ${fn.name} param ${p.name} is a closure (${p.vtype}) — only the trailing sub/emit closures are harness-injected.`
 			)
 		}
+	}
+}
+
+/** Shape errors for `@[wsbin]` binary socket fns (file+line via `rel`).
+ *  Binary sockets share the text socket's `sub` room injection but carry
+ *  opaque payloads: trailing (sub fn (string) chan string,
+ *  inbin chan []u8, emitbin fn ([]u8) bool). Authorization is the route's
+ *  job (inspect req before the first frame) — the transport never grants
+ *  access by identifier alone. */
+export function validateRoomWsbinFn(
+	rel: string,
+	fn: {
+		name: string
+		params?: { name: string; vtype: string }[]
+		vret?: string
+		qualifier?: string
+	}
+): void {
+	const ps = fn.params ?? []
+	const tailOk =
+		ps.length >= 3 &&
+		SUB_RE.test(ps[ps.length - 3]?.vtype.trim() ?? '') &&
+		RECVBIN_RE.test(ps[ps.length - 2]?.vtype.trim() ?? '') &&
+		EMITBIN_RE.test(ps[ps.length - 1]?.vtype.trim() ?? '')
+	if (!tailOk) {
+		throw new Error(
+			`[swelte] ${rel}: @[wsbin] ${fn.name} needs trailing (sub fn (string) chan string, inbin chan []u8, emitbin fn ([]u8) bool) — binary sockets need plugins: [roomsPlugin].`
+		)
+	}
+	if (fn.vret !== 'void') {
+		throw new Error(
+			`[swelte] ${rel}: @[wsbin] ${fn.name} must return void (got ${fn.vret || '(none)'}).`
+		)
+	}
+	if (fn.qualifier) {
+		throw new Error(
+			`[swelte] ${rel}: @[wsbin] ${fn.name} takes no qualifier (one socket per file — the route joins rooms inside).`
+		)
+	}
+	const userParams = ps.slice(0, -3) as { vtype: string }[]
+	if (userParams.length !== 1 || userParams[0].vtype !== 'SwelteRequest') {
+		throw new Error(`[swelte] ${rel}: @[wsbin] ${fn.name} must take (SwelteRequest, sub, inbin, emitbin).`)
 	}
 }
 
@@ -143,7 +187,8 @@ export function emitRoomsRoute(
 		(f) => f.attr === 'sse' && tailKind((f.params ?? []) as { vtype: string }[]) === 'room'
 	)
 	const wsFns = fns.filter((f) => f.attr === 'ws')
-	if (!roomFns.length && !wsFns.length) return ''
+	const wsbinFns = fns.filter((f) => f.attr === 'wsbin')
+	if (!roomFns.length && !wsFns.length && !wsbinFns.length) return ''
 	const roomArm = (h: (typeof roomFns)[number]): string => {
 		const call = roomCallArgs(h, 'room')
 		const run = h.fallible
@@ -158,7 +203,13 @@ export function emitRoomsRoute(
 			: `${prefix}${h.name}(${call})`
 		return `\tif qualifier == '' {\n\t\t${run}\n\t\treturn\n\t}`
 	}
-	const quals = [...roomFns, ...wsFns].filter((h) => h.qualifier).map((h) => `'${h.qualifier}'`)
+	const wsbinArm = (h: (typeof wsbinFns)[number]): string => {
+		const run = h.fallible
+			? `${prefix}${h.name}(req, sub, inbin, emitbin) or { return err }`
+			: `${prefix}${h.name}(req, sub, inbin, emitbin)`
+		return `\tif qualifier == '' {\n\t\t${run}\n\t\treturn\n\t}`
+	}
+	const quals = [...roomFns, ...wsFns, ...wsbinFns].filter((h) => h.qualifier).map((h) => `'${h.qualifier}'`)
 	const qualErr = `\treturn error('unknown qualifier: ' + qualifier + ' (available: [${quals.join(', ')}])')`
 	const noQualErr = `\treturn error('unknown qualifier for ws: ' + qualifier)`
 	const parts: string[] = []
@@ -172,6 +223,11 @@ export function emitRoomsRoute(
 			`pub fn ${prefix}swelte_ws_is() bool {\n\treturn true\n}\n\npub fn ${prefix}swelte_ws_open(qualifier string, req SwelteRequest, sub fn (string) chan string, recv chan string, emit fn (string) bool) ! {\n${wsFns.map(openArm).join('\n')}\n${noQualErr}\n}`
 		)
 	else parts.push(`pub fn ${prefix}swelte_ws_is() bool {\n\treturn false\n}`)
+	if (wsbinFns.length)
+		parts.push(
+			`pub fn ${prefix}swelte_wsbin_is() bool {\n\treturn true\n}\n\npub fn ${prefix}swelte_wsbin_open(qualifier string, req SwelteRequest, sub fn (string) chan string, inbin chan []u8, emitbin fn ([]u8) bool) ! {\n${wsbinFns.map(wsbinArm).join('\n')}\n${noQualErr}\n}`
+		)
+	else parts.push(`pub fn ${prefix}swelte_wsbin_is() bool {\n\treturn false\n}`)
 	return parts.join('\n\n')
 }
 
@@ -183,12 +239,20 @@ export function emitRoomsRoute(
  *  any socket route it answers '' (same shape as core's empty table, so
  *  the harness upgrade path compiles with or without socket routes). */
 export function emitRoomsServerGen(
-	routes: { route: string; prefix: string; attrs: string[]; room: boolean; socket: boolean }[]
+	routes: {
+		route: string
+		prefix: string
+		attrs: string[]
+		room: boolean
+		socket: boolean
+		wsbin?: boolean
+	}[]
 ): string {
 	if (!routes.length) return ''
 	const roomRoutes = routes.filter((r) => r.room)
 	const wsRoutes = routes.filter((r) => r.socket)
-	if (!roomRoutes.length && !wsRoutes.length) return ''
+	const wsbinRoutes = routes.filter((r) => r.wsbin)
+	if (!roomRoutes.length && !wsRoutes.length && !wsbinRoutes.length) return ''
 	const arm = (rows: string[], tail: string): string =>
 		rows.length ? `${rows.join('\n')}\n${tail}` : tail
 	const roomArms = roomRoutes.map(
@@ -208,13 +272,25 @@ export function emitRoomsServerGen(
 	const wsHitArms = wsRoutes.map(
 		(r) => `\tif swelte_route_hit('${r.route}', norm_path) { return '${r.prefix}' }`
 	)
-	return `pub fn swelte_sse_is_room(prefix string) bool {\n${arm(isArms, '\treturn false')}\n}\n\npub fn swelte_sse_room_for(prefix string, qualifier string, req SwelteRequest, sub fn (string) chan string, emit fn (string) bool) ! {\n${arm(roomArms, `\treturn error('no sse room route for prefix: ' + prefix)`)}\n}\n\npub fn swelte_ws_route(path string, method string, headers map[string]string) string {\n\tif method != 'GET' { return '' }\n\tif (headers['Upgrade'] or { headers['upgrade'] or { '' } }).to_lower() != 'websocket' { return '' }\n${wsHitArms.length ? `\tnorm_path := swelte_normalize_path(path)\n${wsHitArms.join('\n')}\n\treturn ''` : "\t_ = path\n\treturn ''"}\n}\n\npub fn swelte_ws_is(prefix string) bool {\n${arm(wsIsArms, '\treturn false')}\n}\n\npub fn swelte_ws_open_for(prefix string, req SwelteRequest, sub fn (string) chan string, recv chan string, emit fn (string) bool) ! {\n${arm(wsArms, `\treturn error('no ws route for prefix: ' + prefix)`)}\n}`
+	const wsbinHitArms = wsbinRoutes.map(
+		(r) => `\tif swelte_route_hit('${r.route}', norm_path) { return '${r.prefix}' }`
+	)
+	const wsbinIsArms = wsbinRoutes.map(
+		(r) => `\tif prefix == '${r.prefix}' { return ${r.prefix}swelte_wsbin_is() }`
+	)
+	const wsbinArms = wsbinRoutes.map(
+		(r) =>
+			`\tif prefix == '${r.prefix}' { ${r.prefix}swelte_wsbin_open('', req, sub, inbin, emitbin) or { return err } return }`
+	)
+	const hitArms = [...wsHitArms, ...wsbinHitArms]
+	const wsbinErr = `\treturn error('no wsbin route for prefix: ' + prefix)`
+	return `pub fn swelte_sse_is_room(prefix string) bool {\n${arm(isArms, '\treturn false')}\n}\n\npub fn swelte_sse_room_for(prefix string, qualifier string, req SwelteRequest, sub fn (string) chan string, emit fn (string) bool) ! {\n${arm(roomArms, `\treturn error('no sse room route for prefix: ' + prefix)`)}\n}\n\npub fn swelte_ws_route(path string, method string, headers map[string]string) string {\n\tif method != 'GET' { return '' }\n\tif (headers['Upgrade'] or { headers['upgrade'] or { '' } }).to_lower() != 'websocket' { return '' }\n${hitArms.length ? `\tnorm_path := swelte_normalize_path(path)\n${hitArms.join('\n')}\n\treturn ''` : "\t_ = path\n\treturn ''"}\n}\n\npub fn swelte_ws_is(prefix string) bool {\n${arm(wsIsArms, '\treturn false')}\n}\n\npub fn swelte_ws_open_for(prefix string, req SwelteRequest, sub fn (string) chan string, recv chan string, emit fn (string) bool) ! {\n${arm(wsArms, `\treturn error('no ws route for prefix: ' + prefix)`)}\n}\n\npub fn swelte_wsbin_is(prefix string) bool {\n${arm(wsbinIsArms, '\treturn false')}\n}\n\npub fn swelte_wsbin_open_for(prefix string, req SwelteRequest, sub fn (string) chan string, inbin chan []u8, emitbin fn ([]u8) bool) ! {\n${arm(wsbinArms, wsbinErr)}\n}`
 }
 
-/** Plus `rooms` plugin: claims `@[ws]` + room-mode `@[sse]`, stages the hub. */
+/** Plus `rooms` plugin: claims `@[ws]`/`@[wsbin]` + room-mode `@[sse]`, stages the hub. */
 export const roomsPlugin: SweltePlugin = defineSweltePlugin({
 	name: 'rooms',
-	attrs: ['ws', 'sse'],
+	attrs: ['ws', 'wsbin', 'sse'],
 	configKey: 'rooms',
 	includes: () => [{ module: 'backend', absDir: plusRoomsVlibDir() }],
 	validate: (rel, fn) => {
@@ -228,6 +304,10 @@ export const roomsPlugin: SweltePlugin = defineSweltePlugin({
 		const kind = tailKind((full.params ?? []) as { vtype: string }[])
 		if (full.attr === 'ws') {
 			validateRoomWsFn(rel, full)
+			return
+		}
+		if (full.attr === 'wsbin') {
+			validateRoomWsbinFn(rel, full)
 			return
 		}
 		// `sse` is a shared attr: core owns list/emit shapes, Plus owns room.

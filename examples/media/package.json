@@ -10,11 +10,13 @@
     "check:svelte": "svelte-check --compiler-warnings \"a11y:ignore\"",
     "test:fake": "node tests/fake-device.test.mjs",
     "test:browser": "npm run build && node --test tests/browser.fixture.mjs",
-    "test:native": "npm run package --prefix ../../engine/media && node tests/tarball-ssr.test.mjs"
+    "test:native": "npm run package --prefix ../../engine/media && node tests/tarball-ssr.test.mjs",
+    "test:relay": "node --test tests/relay-native.mjs"
   },
   "dependencies": {
     "@swelte/core": "^0.2.2",
     "@swelte/media": "^0.2.0",
+    "@swelte/plus": "^0.2.1",
     "svelte": "^5.0.0"
   },
   "devDependencies": {

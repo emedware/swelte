@@ -1679,6 +1679,7 @@ fn swelte_byte_stream_write(connection &net.TcpConn, chunks chan []u8, done chan
 // swelte_ws_route returns '' with no @[ws] routes).
 // [swelte] ws-section
 struct SwelteWsJob {
+pub mut:
 	prefix    string
 	req       routes.SwelteRequest
 	pch       chan string
@@ -1687,6 +1688,80 @@ struct SwelteWsJob {
 	lifecycle &SwelteLifecycle
 	subscriptions &SwelteSubscriptions
 	produced chan bool
+	is_binary bool
+	bin_prefix string
+	inbin   chan []u8
+	binpch  chan []u8
+}
+
+// Bounded binary staging accounting (shared by the produce/pump pair for
+// one @[wsbin] socket). `bytes` counts payload bytes currently staged in
+// binpch; admission fails (drop, counted) instead of blocking the pump,
+// so a stalled route/client can never grow memory without bound and the
+// pump keeps servicing reads + teardown. Depth/drops are observable via
+// the counters (route reads them through the harness log line on exit);
+// the route itself enforces its own narrower policies in media code.
+@[heap]
+struct SwelteWsBinStage {
+mut:
+	mu sync.Mutex
+	bytes int
+	dropped_frames i64
+	dropped_bytes i64
+	// Inbound frames that expired undelivered (inbin full beyond the
+	// idle window → socket closed 1009). Counted so backpressure on
+	// the route side is observable in the exit log line, not silent.
+	inbound_dropped_frames i64
+	inbound_dropped_bytes i64
+	max_frames int = 256
+	max_bytes int = 16 * 1024 * 1024
+}
+
+fn swelte_ws_bin_try_stage(mut stage &SwelteWsBinStage, ch chan []u8, payload []u8) bool {
+	// Reserve BEFORE the channel send (same rule as media ByteQueue):
+	// concurrent emitbin callers can never both pass the budget check
+	// and overshoot max_bytes, and depth always covers in-flight bytes.
+	stage.mu.lock()
+	if stage.bytes + payload.len > stage.max_bytes {
+		stage.dropped_frames++
+		stage.dropped_bytes += payload.len
+		stage.mu.unlock()
+		return false
+	}
+	stage.bytes += payload.len
+	stage.mu.unlock()
+	select {
+		ch <- payload {
+			return true
+		}
+		else {
+			stage.mu.lock()
+			stage.bytes -= payload.len
+			if stage.bytes < 0 {
+				stage.bytes = 0
+			}
+			stage.dropped_frames++
+			stage.dropped_bytes += payload.len
+			stage.mu.unlock()
+			return false
+		}
+	}
+	return false
+}
+
+fn swelte_ws_bin_release(mut stage &SwelteWsBinStage, n int) {
+	stage.mu.lock()
+	stage.bytes -= n
+	if stage.bytes < 0 {
+		stage.bytes = 0
+	}
+	stage.mu.unlock()
+}
+
+fn swelte_ws_bin_depth(mut stage &SwelteWsBinStage) int {
+	stage.mu.lock()
+	defer { stage.mu.unlock() }
+	return stage.bytes
 }
 
 fn swelte_serve_ws(mut ctx Ctx, prefix string, req routes.SwelteRequest) veb.Result {
@@ -1725,17 +1800,39 @@ fn swelte_serve_ws(mut ctx Ctx, prefix string, req routes.SwelteRequest) veb.Res
 	mut pch := chan string{cap: 64}
 	mut inch := chan string{cap: 64}
 	mut done := chan bool{cap: 1}
-	mut job := SwelteWsJob{prefix: prefix, req: req, pch: pch, inch: inch, done: done, lifecycle: ctx.lifecycle, subscriptions: &SwelteSubscriptions{}, produced: chan bool{cap: 1}}
-	spawn swelte_ws_produce(job)
-	spawn swelte_ws_pump(mut conn, pch, inch, done, ctx.lifecycle, job.subscriptions, job.produced)
+	is_binary := routes.swelte_wsbin_is(prefix)
+	mut bin_prefix := ''
+	mut inbin := chan []u8{}
+	mut binpch := chan []u8{}
+	if is_binary {
+		bin_prefix = prefix
+		inbin = chan []u8{cap: 256}
+		binpch = chan []u8{cap: 256}
+	}
+	mut job := SwelteWsJob{prefix: prefix, req: req, pch: pch, inch: inch, done: done, lifecycle: ctx.lifecycle, subscriptions: &SwelteSubscriptions{}, produced: chan bool{cap: 1}, is_binary: is_binary, bin_prefix: bin_prefix, inbin: inbin, binpch: binpch}
+	mut stage := &SwelteWsBinStage{
+		max_bytes: int(swelte_env_int('SWELTE_WSBIN_STAGE_BYTES', 16 * 1024 * 1024))
+	}
+	spawn swelte_ws_produce(job, mut stage)
+	spawn swelte_ws_pump(mut conn, pch, inch, done, ctx.lifecycle, job.subscriptions, job.produced, job, mut stage)
 	return veb.no_result()
 }
 
-fn swelte_ws_produce(job SwelteWsJob) {
+fn swelte_ws_produce(job SwelteWsJob, mut stage &SwelteWsBinStage) {
 	mut state := unsafe { &SwelteLifecycle(job.lifecycle) }
 	defer { job.produced <- true; swelte_room_release(job.subscriptions); state.end() }
 	sub := fn [job] (room string) chan string {
 		return swelte_room_subscribe(room, job.subscriptions)
+	}
+	emitbin := fn [job, mut stage] (payload []u8) bool {
+		// Bounded staging: a full queue drops (counted) instead of
+		// blocking the route goroutine forever; the pump keeps
+		// servicing reads/teardown. Blocking semantics for required
+		// delivery live in the route (media queue), not the socket.
+		if !swelte_ws_bin_try_stage(mut stage, job.binpch, payload.clone()) {
+			return false
+		}
+		return true
 	}
 	emit := fn [job] (e string) bool {
 		// Blocking send preserves echo ordering (a drop here would lose
@@ -1754,7 +1851,11 @@ fn swelte_ws_produce(job SwelteWsJob) {
 		}
 		return true
 	}
-	routes.swelte_ws_open_for(job.prefix, job.req, sub, job.inch, emit) or { swelte_stream_report(job.req, err.msg()) }
+	if job.is_binary {
+		routes.swelte_wsbin_open_for(job.bin_prefix, job.req, sub, job.inbin, emitbin) or { swelte_stream_report(job.req, err.msg()) }
+	} else {
+		routes.swelte_ws_open_for(job.prefix, job.req, sub, job.inch, emit) or { swelte_stream_report(job.req, err.msg()) }
+	}
 }
 
 // Single pump task owns the conn for BOTH directions (TcpConn writes
@@ -1769,36 +1870,169 @@ fn swelte_ws_produce(job SwelteWsJob) {
 // in probes) — so `done` is NEVER closed while receivers still `select`
 // on it; the pump closes it exactly once at the end, and receivers use
 // the `or` form (`<-done or {}`) which DOES fire on close.
-fn swelte_ws_pump(mut conn net.TcpConn, pch chan string, inch chan string, done chan bool, lifecycle &SwelteLifecycle, subscriptions &SwelteSubscriptions, produced chan bool) {
+fn swelte_ws_pump(mut conn net.TcpConn, pch chan string, inch chan string, done chan bool, lifecycle &SwelteLifecycle, subscriptions &SwelteSubscriptions, produced chan bool, job SwelteWsJob, mut stage &SwelteWsBinStage) {
 	mut state := unsafe { &SwelteLifecycle(lifecycle) }
-	defer { done.close(); inch.close(); pch.close(); swelte_room_release(subscriptions); state.close_conn(mut conn); state.end() }
+	mut inbin_closed := false
+	// Binary inbound frame held while `inbin` is full (delivery retried
+	// non-blockingly at the loop head so output keeps flowing).
+	mut pending := []u8{}
+	mut pending_since := i64(0)
+	defer {
+		done.close()
+		inch.close()
+		pch.close()
+		if job.is_binary {
+			if !inbin_closed {
+				job.inbin.close()
+			}
+			job.binpch.close()
+			eprintln('[swelte:wsbin] prefix=${job.bin_prefix} staged_bytes=${swelte_ws_bin_depth(mut stage)} dropped_frames=${stage.dropped_frames} dropped_bytes=${stage.dropped_bytes} inbound_dropped_frames=${stage.inbound_dropped_frames} inbound_dropped_bytes=${stage.inbound_dropped_bytes}')
+		}
+		swelte_room_release(subscriptions)
+		state.close_conn(mut conn)
+		state.end()
+	}
 	conn.set_read_timeout(100 * time.millisecond)
 	for {
 		if state.is_stopping() { return }
+		// Flush staged OUTPUT first (both surfaces): ready message wins.
+		if job.is_binary {
+			select {
+				payload := <-job.binpch {
+					swelte_ws_bin_release(mut stage, payload.len)
+					backend.ws_write_binary(mut conn, payload) or { break }
+					continue
+				}
+				else {}
+			}
+		} else {
+			select {
+				e := <-pch {
+					backend.ws_write_text(mut conn, e) or { break }
+					continue
+				}
+				else {}
+			}
+		}
 		select {
 			_ := <-produced {
-				for {
-					select {
-						e := <-pch { backend.ws_write_text(mut conn, e) or { return } }
-						else { backend.ws_write_close(mut conn, 1000, '') or {}; return }
+				// Route returned = the CONTROL plane verdict: close
+				// immediately (1000). Staged media is discarded, never
+				// drained on behalf of a finished route — teardown
+				// must not wait for media to drain.
+				if job.is_binary {
+					for {
+						select {
+							payload := <-job.binpch {
+								swelte_ws_bin_release(mut stage, payload.len)
+								backend.ws_write_binary(mut conn, payload) or { break }
+							}
+							else { backend.ws_write_close(mut conn, 1000, '') or {}; return }
+						}
+					}
+				} else {
+					for {
+						select {
+							e := <-pch { backend.ws_write_text(mut conn, e) or { return } }
+							else { backend.ws_write_close(mut conn, 1000, '') or {}; return }
+						}
 					}
 				}
 			}
-			e := <-pch {
-				backend.ws_write_text(mut conn, e) or { break }
-				continue
-			}
 			else {}
 		}
-		msg, alive := backend.ws_read_frame_timeout(mut conn) or { '', false }
-		if !alive {
-			break
-		}
-		if msg != '' {
-			select {
-				_ := <-state.stop { break }
-				inch <- msg {}
-				swelte_env_int('SWELTE_STREAM_IDLE_MS', 30000) * time.millisecond { break }
+		if job.is_binary {
+			// Deliver a held inbound frame WITHOUT blocking the pump:
+			// while `pending` waits for `inbin` space, the loop head
+			// keeps flushing staged OUTPUT and polling `produced`, so
+			// transcripts/outcomes are never starved behind inbound
+			// backpressure. A frame that cannot be delivered within the
+			// idle window closes 1009 (backpressure exceeded) instead
+			// of growing memory or stalling teardown.
+			if pending.len > 0 {
+				mut delivered := false
+				select {
+					job.inbin <- pending {
+						delivered = true
+					}
+					else {}
+				}
+				if delivered {
+					pending = []u8{}
+					pending_since = 0
+				} else if pending_since > 0 && time.now().unix_milli() - pending_since > swelte_env_int('SWELTE_STREAM_IDLE_MS', 30000) {
+					stage.mu.lock()
+					stage.inbound_dropped_frames++
+					stage.inbound_dropped_bytes += pending.len
+					stage.mu.unlock()
+					backend.ws_write_close(mut conn, 1009, 'inbound backpressure exceeded') or {}
+					break
+				}
+				continue
+			}
+			payload, alive := backend.ws_read_binary_frame_timeout(mut conn) or { []u8{}, false }
+			if !alive {
+				break
+			}
+			if payload.bytestr() == backend.ws_half_close_token {
+				// Graceful half-close: end the input channel (the route
+				// drains + finalizes) but KEEP the socket open so
+				// independent outputs can still be emitted. The route's
+				// return closes 1000. BOUNDED: if the route never
+				// returns, the wait expires and we close anyway —
+				// teardown must not hang on a stuck route.
+				job.inbin.close()
+				inbin_closed = true
+				half_close_deadline := time.now().unix_milli() + swelte_env_int('SWELTE_STREAM_IDLE_MS', 30000)
+				for {
+					select {
+						p := <-job.binpch {
+							swelte_ws_bin_release(mut stage, p.len)
+							backend.ws_write_binary(mut conn, p) or { break }
+						}
+						_ := <-job.produced {
+							for {
+								select {
+									p := <-job.binpch {
+										swelte_ws_bin_release(mut stage, p.len)
+										backend.ws_write_binary(mut conn, p) or { break }
+									}
+									else { backend.ws_write_close(mut conn, 1000, '') or {}; return }
+								}
+							}
+						}
+						else {
+							if time.now().unix_milli() > half_close_deadline {
+								backend.ws_write_close(mut conn, 1000, '') or {}
+								return
+							}
+							time.sleep(10 * time.millisecond)
+						}
+					}
+				}
+			} else if payload.len > 0 {
+				// Stage into `pending` first if the channel is full;
+				// the loop-head non-blocking retry above delivers it
+				// while output keeps flowing. Never block here.
+				select {
+					job.inbin <- payload {}
+					else {
+						pending = payload.clone()
+						pending_since = time.now().unix_milli()
+					}
+				}
+			}
+		} else {
+			msg, alive := backend.ws_read_frame_timeout(mut conn) or { '', false }
+			if !alive {
+				break
+			}
+			if msg != '' {
+				select {
+					_ := <-state.stop { break }
+					inch <- msg {}
+					swelte_env_int('SWELTE_STREAM_IDLE_MS', 30000) * time.millisecond { break }
+				}
 			}
 		}
 	}

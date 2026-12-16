@@ -160,3 +160,17 @@ snd := media.open_file_source('/recordings/a.bin', 0)! // finalized replay
   every frame bound, trailer and count before returning the first sample
   (`open_file_source`, or `open_file_source_bounded` for explicit limits),
   and is single-pass: call `FileSource.reset()` for another pass.
+
+## Remote streams (opt-in)
+
+`REMOTE.md` (repo root of the package) documents the versioned binary
+envelope, authorization injection, bounded queues and branch policies:
+`encodeFrame`/`decodeFrame` (TS) and `encode_remote_frame`/
+`decode_remote_frame` (V) share byte-exact vectors; `ByteQueue`/
+`FanOut` (TS) and `media_pipes` `ByteQueue`/`FanOutSink` (V) enforce
+byte budgets with required (backpressure-or-explicit-failure) and
+best-effort (drop/detach) branches; `RemoteTransport` is the browser
+adapter (socket staging counts `bufferedAmount`; control rides an
+independent socket; `finishUpload()` half-closes without closing the
+socket so final outputs still arrive). The relay acceptance fixture
+is `examples/media` (`src/routes/api/relay.v`, `npm run test:relay`).

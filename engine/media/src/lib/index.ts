@@ -45,6 +45,37 @@ export {
 	type PlayerHandle,
 	type PlayerOptions,
 } from './player.js'
+export {
+	createSeqTracker,
+	decodeFrame,
+	DEFAULT_ENVELOPE_LIMITS,
+	DEFAULT_MAX_FRAME_BYTES,
+	encodeFrame,
+	ENVELOPE_VERSION,
+	frameMatchesTrack,
+	MAX_TRACK_ID_BYTES,
+	trackSeq,
+	type EnvelopeLimits,
+	type RemoteFrame,
+	type SeqTracker,
+} from './remote.js'
+export {
+	ByteQueue,
+	FanOut,
+	SocketStager,
+	type BranchPolicy,
+	type FanOutBranch,
+	type FanOutResult,
+	type QueueOptions,
+	type QueueStats,
+	type SocketLike,
+} from './queue.js'
+export {
+	HALF_CLOSE_TOKEN,
+	RemoteTransport,
+	type RemoteTransportOptions,
+	type RemoteTransportStats,
+} from './remote-client.js'
 // NOTE: CaptureState/PlaybackState are NOT re-exported here. index.js is
 // loaded in plain Node/SSR contexts where the $state rune is unavailable;
 // the classes live behind the `@swelte/media/state` subpath as raw rune

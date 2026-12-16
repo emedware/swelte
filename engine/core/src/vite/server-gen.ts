@@ -365,6 +365,7 @@ export function emitServerGen(
 	serializedHeaders: { route: string; headers: string[] }[] = [],
 	wsMods: Set<string> = new Set(),
 	lifecycle: { compat?: boolean; namedActions?: boolean; pages?: string[] } = {},
+	wsbinMods: Set<string> = new Set(),
 	claimedMods: Set<string> = new Set()
 ): string {
 	// Plugin-claimed route files (rooms `sse`/`ws` mods): core skips its own
@@ -377,6 +378,12 @@ export function emitServerGen(
 	// exists (it appends the real fan-out via `emitServerGen`). Core emits
 	// nothing then — V forbids duplicate definitions even for trivial stubs.
 	const roomsOwnTables = [...claimedMods].length > 0
+	// Binary-socket mods (`@[wsbin]`, Plus-owned like `@[ws]`): core skips
+	// its tables for claimed mods; when the plugin owns tables it emits the
+	// binary fan-out too. Core still always emits the *always-safe* binary
+	// stubs below (no-claim case) so the harness's `swelte_wsbin_is` /
+	// `swelte_wsbin_open_for` calls resolve with or without the plugin.
+	const wsbinUnclaimed = [...wsbinMods].filter((m) => !roomWsMods(m))
 	/** Dynamic route arms (section 8): static beats dynamic; among dynamics,
 	 * fewer [segs] first, [...rest] catch-all last (stable sort). */
 	function dynSorted() {
@@ -873,6 +880,30 @@ pub fn swelte_sse_emit_for(prefix string, qualifier string, req SwelteRequest, e
 					`\treturn error('no sse room route for prefix: ' + prefix)
 }
 `,
+				]),
+		// Binary WS tables: when the Plus rooms plugin owns the tables it
+		// emits the real fan-out (emitRoomsServerGen) — core must not
+		// duplicate. Without any claimed mods, core emits the safe stubs
+		// so the harness's swelte_wsbin_is/open_for calls resolve.
+		...(roomsOwnTables
+			? []
+			: [
+					`pub fn swelte_wsbin_is(prefix string) bool {`,
+					...wsbinUnclaimed.map(
+						(mod) =>
+							`\tif prefix == ${vJsonStr(dispatched.find((d) => d.mod === mod)?.prefix ?? mod)} { return ${vPrefix(mod)}swelte_wsbin_is() }`
+					),
+					`\treturn false`,
+					`}`,
+					``,
+					`pub fn swelte_wsbin_open_for(prefix string, req SwelteRequest, sub fn (string) chan string, inbin chan []u8, emitbin fn ([]u8) bool) ! {`,
+					...wsbinUnclaimed.map(
+						(mod) =>
+							`\tif prefix == ${vJsonStr(dispatched.find((d) => d.mod === mod)?.prefix ?? mod)} { ${vPrefix(mod)}swelte_wsbin_open('', req, sub, inbin, emitbin) or { return err } return }`
+					),
+					`\treturn error('no wsbin route for prefix: ' + prefix)`,
+					`}`,
+					``,
 				]),
 		...(roomsOwnTables
 			? []
@@ -1400,7 +1431,8 @@ export function emitWsEvents(
 	opts: { roomsOwned?: boolean } = {}
 ): string {
 	const wsFns = fns.filter((f) => f.attr === 'ws')
-	if (!wsFns.length) return ''
+	const wsbinFns = fns.filter((f) => f.attr === 'wsbin')
+	if (!wsFns.length && !wsbinFns.length) return ''
 	// Rooms-owned files: the rooms plugin emits the real accessors via
 	// `emitRoute` — core emits nothing (a stub would duplicate symbols).
 	if (opts.roomsOwned) return ''
@@ -1411,6 +1443,14 @@ pub fn ${prefix}swelte_ws_is() bool {
 
 pub fn ${prefix}swelte_ws_open(qualifier string, req SwelteRequest, sub fn (string) chan string, recv chan string, emit fn (string) bool) ! {
 	return error('no ws route — register roomsPlugin')
+}
+
+pub fn ${prefix}swelte_wsbin_is() bool {
+	return false
+}
+
+pub fn ${prefix}swelte_wsbin_open(qualifier string, req SwelteRequest, sub fn (string) chan string, inbin chan []u8, emitbin fn ([]u8) bool) ! {
+	return error('no wsbin route — register roomsPlugin')
 }
 `
 }
@@ -1564,7 +1604,8 @@ ${body}
 	// body — `before_request` intercepts the Upgrade handshake FIRST (it
 	// owns `ctx`), takes over the conn, and frames. This arm only rejects
 	// direct dispatch calls so the JSON watchdog path stays typed.
-	const wsFns = fns.filter((f) => f.attr === 'ws')
+	// `@[wsbin]` shares the upgrade guard (same before_request takeover).
+	const wsFns = fns.filter((f) => f.attr === 'ws' || f.attr === 'wsbin')
 	const wsArm =
 		wsFns.length === 0
 			? ''

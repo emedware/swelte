@@ -8,7 +8,7 @@ Authorized remote tracks with bounded transport queues and explicit fan-out deli
 
 ### Requirement: Remote track identity and framing
 
-Remote sample delivery SHALL preserve track identity, sequence, timestamp and negotiated payload format. Unsupported protocol versions, malformed lengths and oversized payloads SHALL fail before unbounded allocation or delivery.
+Remote sample delivery SHALL preserve track identity, sequence and timestamp. Payload format (encoding/rate/channels) is agreed by descriptor negotiation BEFORE streaming and is NOT verifiable from the envelope, which carries opaque encoded bytes; adapters SHALL validate frame track identity against the negotiated track. Unsupported protocol versions, malformed lengths and oversized payloads SHALL fail before unbounded allocation or delivery.
 
 #### Scenario: Round trip numbered audio
 
@@ -22,17 +22,12 @@ Remote sample delivery SHALL preserve track identity, sequence, timestamp and ne
 
 ### Requirement: Application-authorized remote access
 
-Remote subscriptions and asset reads SHALL require application authorization. Track or asset identifiers SHALL NOT by themselves grant access.
+Remote subscriptions SHALL require application authorization enforced by the route BEFORE any track data flows. Track identifiers SHALL NOT by themselves grant access. (This pass ships no remote asset-read path; asset authorization remains the serving application's obligation under the same rule.) The WebSocket upgrade precedes route execution, so authorization is post-upgrade by construction: a 101 response is not authorization, and a denying route emits no data.
 
 #### Scenario: Unauthorized subscriber
 
 - **WHEN** a client names an existing track without application permission
 - **THEN** no track data is disclosed
-
-#### Scenario: Unauthorized asset
-
-- **WHEN** an expired or unauthorized asset reference is read
-- **THEN** access is rejected without returning asset bytes
 
 ### Requirement: Bounded observable transport queues
 

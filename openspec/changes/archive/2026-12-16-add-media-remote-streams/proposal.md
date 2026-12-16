@@ -19,11 +19,11 @@ V pipes need a browser-facing transport and predictable behavior when viewers or
 
 ### Modified Capabilities
 
-None.
+- `streaming`: adds the generic `@[wsbin]` binary WebSocket route shape (claimed by the Plus rooms plugin like `@[ws]`), bounded binary framing, a generic half-close token, and post-upgrade authorization semantics. This is a generic transport primitive, not media framing: media envelope semantics stay package-owned in `@swelte/media`.
 
 ## Impact
 
-engine/media transport adapters and fan-out composition, examples/media relay routes/fixtures and native transport tests. Reuses core @[ws] URL helpers and native transport ownership; media framing is package-owned, not a change to generic HTTP/SSE framing.
+engine/media transport adapters and fan-out composition, examples/media relay routes/fixtures and native transport tests, plus the core/Plus WS transport (stubs, diagnostics, server-gen, harness pump, `ws.v` framing) for the minimal missing generic binary primitive the design calls for. Reuses core @[ws] URL helpers and native transport ownership; media framing is package-owned, not a change to generic HTTP/SSE framing.
 
 ## Dependencies and sequence
 

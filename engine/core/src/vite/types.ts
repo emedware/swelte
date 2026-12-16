@@ -84,6 +84,7 @@ export interface RpcFn {
 		| 'patch'
 		| 'sse'
 		| 'ws'
+		| 'wsbin'
 		| 'before'
 		| 'after'
 		| 'load'
@@ -332,7 +333,14 @@ export interface SweltePlugin {
 	 *  out per capability — a room-only file has no `swelte_ws_open`
 	 *  accessor and must not appear in the socket tables. */
 	emitServerGen?: (
-		routes: { route: string; prefix: string; attrs: string[]; room: boolean; socket: boolean }[]
+		routes: {
+			route: string
+			prefix: string
+			attrs: string[]
+			room: boolean
+			socket: boolean
+			wsbin?: boolean
+		}[]
 	) => string
 	harness?: (config: unknown, declarations?: SweltePluginDeclaration[]) => SweltePluginHarness
 	/** App-level hooks from `src/app.v`: called with the parsed fns carrying

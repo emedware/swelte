@@ -28,4 +28,10 @@ export {
 	readJobsCrons,
 	validateCronFn,
 } from './jobs.js'
-export { plusRoomsVlibDir, roomsPlugin, validateRoomSseFn, validateRoomWsFn } from './rooms.js'
+export {
+	plusRoomsVlibDir,
+	roomsPlugin,
+	validateRoomSseFn,
+	validateRoomWsFn,
+	validateRoomWsbinFn,
+} from './rooms.js'

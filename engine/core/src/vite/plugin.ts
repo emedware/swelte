@@ -401,9 +401,9 @@ export function swelte(options: SweltePluginOptions = {}): Plugin {
 				// would ship a dead route. Everything else only warns.
 				const warnUnknownAttrs = (file: string, src: string) => {
 					for (const u of collectUnknownAttrs(src, extraAttrs)) {
-						if (u.name === 'ws') {
+						if (u.name === 'ws' || u.name === 'wsbin') {
 							throw new Error(
-								`[swelte] ${file}:${u.line}: @[ws] needs the Plus rooms plugin: swelte({ plugins: [roomsPlugin] }) from '@swelte/plus/rooms' — core has no socket dispatch without it.`
+								`[swelte] ${file}:${u.line}: @[${u.name}] needs the Plus rooms plugin: swelte({ plugins: [roomsPlugin] }) from '@swelte/plus/rooms' — core has no socket dispatch without it.`
 							)
 						}
 						const hint =
@@ -491,7 +491,7 @@ export function swelte(options: SweltePluginOptions = {}): Plugin {
 				// `ws` + room-mode `sse`).
 				const hasRoomSse = plugins.some((pl) =>
 					(claims.get(pl.name) ?? []).some((d) => {
-						if (d.fn.attr === 'ws') return true
+						if (d.fn.attr === 'ws' || d.fn.attr === 'wsbin') return true
 						if (d.fn.attr !== 'sse' || d.fn.params.length < 2) return false
 						const ps = d.fn.params
 						const tail1 = ps[ps.length - 2].vtype.trim()
@@ -601,12 +601,12 @@ ${list(st.fields, (fld) => `\t${fld.name}${fld.optional ? '?' : ''}: ${fld.tstyp
 					}
 					for (const st of parseStructs(src)) out.push(structBlock(st))
 					for (const fn of fns) {
-						const isVerb = fn.attr !== 'rpc' && fn.attr !== 'ws'
+						const isVerb = fn.attr !== 'rpc' && fn.attr !== 'ws' && fn.attr !== 'wsbin'
 						// WS fns (future.md #3): no fetch stub — the browser
 						// opens a native WebSocket. Emit the socket URL helper
 						// type only (route + query shape); the Svelte side
 						// constructs `new WebSocket(url)` itself.
-						if (fn.attr === 'ws') {
+						if (fn.attr === 'ws' || fn.attr === 'wsbin') {
 							const dynPs = routeParams(route)
 							out.push(`// ${fn.name}: WebSocket endpoint (no fetch stub — open a native socket).`)
 							if (dynPs.length) {
@@ -1014,7 +1014,7 @@ ${list(st.fields, (fld) => `\t${fld.name}${fld.optional ? '?' : ''}: ${fld.tstyp
 						if (
 							rpcFns.length === 0 &&
 							verbFns.length === 0 &&
-							fns.every((x) => x.attr !== 'sse' && x.attr !== 'ws')
+							fns.every((x) => x.attr !== 'sse' && x.attr !== 'ws' && x.attr !== 'wsbin')
 						)
 							continue
 						// @[load]: at most one per leaf file; never stacked with
@@ -1030,6 +1030,12 @@ ${list(st.fields, (fld) => `\t${fld.name}${fld.optional ? '?' : ''}: ${fld.tstyp
 						// WS: one socket per file (the socket IS the endpoint —
 						// rooms are joined inside via sub(room)).
 						const wsFns = fns.filter((x) => x.attr === 'ws')
+						const wsbinFns = fns.filter((x) => x.attr === 'wsbin')
+					if (wsbinFns.length > 1) {
+						const msg = `[swelte] ${routesDir}/${rel}: two @[wsbin] fns (${wsbinFns.map((w) => w.name).join(', ')}) — one binary socket per file`
+						warnings.push(msg)
+						throw new Error(msg)
+					}
 						if (wsFns.length > 1) {
 							const msg = `[swelte] ${routesDir}/${rel}: two @[ws] fns (${wsFns.map((w) => w.name).join(', ')}) — one socket per file`
 							warnings.push(msg)
@@ -1053,14 +1059,14 @@ ${list(st.fields, (fld) => `\t${fld.name}${fld.optional ? '?' : ''}: ${fld.tstyp
 						// (`@[get; sse]`, `@[rpc; sse]`, `@[get; ws]`) on one fn
 						// is a build error — parseVFile fans stacked attrs out to
 						// one RpcFn per verb, so the same name shows up twice.
-						for (const m of allFns.filter((x) => x.attr === 'sse' || x.attr === 'ws')) {
+						for (const m of allFns.filter((x) => x.attr === 'sse' || x.attr === 'ws' || x.attr === 'wsbin')) {
 							const clash = allFns.find((x) => x.name === m.name && x.attr !== m.attr)
 							if (clash)
 								throw new Error(
 									`[swelte] ${routesDir}/${rel}: @[${m.attr}] on ${m.name} cannot stack with @[${clash.attr}] — one transport per fn (SSE is GET+Accept-gated, WS is upgrade-gated, verbs are method-gated). Split into two fns.`
 								)
 						}
-						for (const vb of ['get', 'post', 'put', 'delete', 'patch', 'sse', 'ws']) {
+						for (const vb of ['get', 'post', 'put', 'delete', 'patch', 'sse', 'ws', 'wsbin']) {
 							const hs = fns.filter((x) => x.attr === vb)
 							const defaults = hs.filter((x) => !x.qualifier)
 							if (defaults.length > 1) {
@@ -1098,9 +1104,9 @@ ${list(st.fields, (fld) => `\t${fld.name}${fld.optional ? '?' : ''}: ${fld.tstyp
 							validateSseFn(`${routesDir}/${rel}`, s)
 						}
 						if (!roomsRegistered)
-							for (const w of fns.filter((x) => x.attr === 'ws')) {
+							for (const w of fns.filter((x) => x.attr === 'ws' || x.attr === 'wsbin')) {
 								throw new Error(
-									`[swelte] ${routesDir}/${rel}: @[ws] ${w.name} needs the Plus rooms plugin: swelte({ plugins: [roomsPlugin] }) from '@swelte/plus/rooms' — core has no socket dispatch without it.`
+									`[swelte] ${routesDir}/${rel}: @[${w.attr}] ${w.name} needs the Plus rooms plugin: swelte({ plugins: [roomsPlugin] }) from '@swelte/plus/rooms' — core has no socket dispatch without it.`
 								)
 							}
 						const route = routeFor(routesDir, routesAbs, f, knownMatchers)
@@ -1297,12 +1303,14 @@ ${list(st.fields, (fld) => `\t${fld.name}${fld.optional ? '?' : ''}: ${fld.tstyp
 						mkdirSync(routesGenDir, { recursive: true })
 						const sseMods = new Set<string>()
 						const wsMods = new Set<string>()
+						const wsbinMods = new Set<string>()
 						for (const f of routeFiles) {
 							try {
 								const mod = modulePath(routesAbs, f)
 								const fns = parseVFile(readFileSync(f, 'utf8'), extraAttrs)
 								if (fns.some((x) => x.attr === 'sse')) sseMods.add(mod)
 								if (fns.some((x) => x.attr === 'ws')) wsMods.add(mod)
+								if (fns.some((x) => x.attr === 'wsbin')) wsbinMods.add(mod)
 							} catch {
 								/* ignore */
 							}
@@ -1340,6 +1348,7 @@ ${list(st.fields, (fld) => `\t${fld.name}${fld.optional ? '?' : ''}: ${fld.tstyp
 									.entries.filter((e) => e.kind !== 'wrapper' && e.kind !== 'error')
 									.map((e) => e.svelte.replace(/\.svelte$/, '')),
 							},
+							wsbinMods,
 							// Rooms-owned mods: core skips its own room/WS/socket
 							// dispatch tables for these files — the rooms plugin
 							// appends the real fan-out below.
@@ -1379,6 +1388,7 @@ ${list(st.fields, (fld) => `\t${fld.name}${fld.optional ? '?' : ''}: ${fld.tstyp
 										attrs: [...new Set(decls.map((x) => x.attr))],
 										room: decls.some((x) => x.room && x.attr === 'sse'),
 										socket: decls.some((x) => x.attr === 'ws'),
+										wsbin: decls.some((x) => x.attr === 'wsbin'),
 									}
 								})
 							if (!plugRoutes.length) continue

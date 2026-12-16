@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const pkgRoot = resolve(here, '..')
 const wsRoot = resolve(pkgRoot, '..', '..')
-const modes = ['mismatch','transform','counts','video-invalid','cancel-blocked-write','cancel-blocked-read','drain','drain-blocked-write','cancel-vs-close-race','final-error-failed','detach','failure-race','file','malformed','malformed-truncated','malformed-count','malformed-version','malformed-trailing','oversize','bounded-replay','file-failure','file-cancel','upload-transcript']
+const modes = ['mismatch','transform','counts','video-invalid','cancel-blocked-write','cancel-blocked-read','drain','drain-blocked-write','cancel-vs-close-race','final-error-failed','detach','failure-race','file','malformed','malformed-truncated','malformed-count','malformed-version','malformed-trailing','oversize','bounded-replay','file-failure','file-cancel','upload-transcript','envelope-vectors','envelope-bad-version','envelope-oversize','queue-required','queue-concurrent-budget','fanout-slow-preview','fanout-unpausable']
 
 function run(cmd, args, opts = {}) {
 	const res = execFileSync(cmd, args, { encoding: 'utf8', stdio: ['pipe','pipe','pipe'], ...opts })
